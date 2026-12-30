@@ -68,22 +68,34 @@ const emblem = [
   ScanText,
   Terminal,
 ];
+let browserApi;
 async function api(path, body) {
-  const r = await fetch(
-    "/api/" + path,
-    body
-      ? {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }
-      : {},
-  );
-  const data = await r.json();
+  if (browserApi) return browserApi(path, body);
+  const project = location.pathname.match(/^\/project\/([\w-]+)$/)?.[1];
+  const query = path === "state" && project ? "?project=" + project : "";
+  let data, r;
+  try {
+    r = await fetch("/api/" + path + query, {
+      signal: AbortSignal.timeout(30000),
+      ...(body
+        ? {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          }
+        : {}),
+    });
+    data = await r.json();
+  } catch {
+    throw Error("Could not reach KeepAlive. Check your connection and retry.");
+  }
   if (!r.ok) throw Error(data.error || "Could not complete this request.");
+  if (path === "state" && data.browser) {
+    browserApi = (await import("./demo.js")).browserApi;
+    return browserApi(path);
+  }
   return data;
 }
-
 function Logo() {
   return (
     <svg
@@ -208,7 +220,11 @@ function Header({ go, path, open, data }) {
         <div className="row actions">
           <button onClick={() => open("help")} className="demo">
             <i />
-            {data.sandbox ? "Sandbox" : "Demo mode"}
+            {data.browser
+              ? "Browser demo"
+              : data.sandbox
+                ? "Sandbox"
+                : "Demo mode"}
           </button>
           <button className="btn primary add" onClick={() => open("add")}>
             <Plus size={17} />
@@ -219,7 +235,7 @@ function Header({ go, path, open, data }) {
     </header>
   );
 }
-function Hero({ projects }) {
+function Hero({ projects, browser }) {
   const stats = [
     [Box, projects.length, "Projects"],
     [Users, total(projects.map((p) => p.backers)), "Sponsors"],
@@ -246,8 +262,17 @@ function Hero({ projects }) {
           Keep open source <strong>alive.</strong>
         </h1>
         <p>
-          Sponsor the servers, databases, and APIs behind
-          <br className="desktop" /> the projects you love.
+          {browser ? (
+            <>
+              Try a sponsorship with simulated USDC.
+              <br className="desktop" /> Demo data stays in this browser.
+            </>
+          ) : (
+            <>
+              Sponsor the servers, databases, and APIs behind
+              <br className="desktop" /> the projects you love.
+            </>
+          )}
         </p>
         <div className="stats">
           {stats.map(([Icon, n, label]) => (
@@ -289,7 +314,7 @@ function Card({ p, go, open, act }) {
     </article>
   );
 }
-function Directory({ projects, go, open, act, my }) {
+function Directory({ projects, go, open, act, my, browser }) {
   const [filter, setFilter] = useState(my ? "Managed" : "All projects"),
     [sort, setSort] = useState("Featured"),
     [term, setTerm] = useState("");
@@ -300,7 +325,8 @@ function Directory({ projects, go, open, act, my }) {
         (filter === "Needs funding" && p.days < 10) ||
         (filter === "Managed" && p.mine) ||
         (filter === "Saved" && p.saved) ||
-        (filter === "Sponsored" && p.receipts.some((r) => r.mine))) &&
+        (filter === "Sponsored" &&
+          (p.sponsored || p.receipts.some((r) => r.mine)))) &&
       (p.name + " " + p.repo + " " + p.description)
         .toLowerCase()
         .includes(term.toLowerCase()),
@@ -310,7 +336,7 @@ function Directory({ projects, go, open, act, my }) {
   if (sort === "Most sponsors") list.sort((a, b) => b.backers - a.backers);
   return (
     <>
-      {!my && <Hero projects={projects} />}
+      {!my && <Hero projects={projects} browser={browser} />}
       <div className="spread section-title">
         <h2>
           {my ? "My projects" : "Explore projects"}{" "}
@@ -393,7 +419,13 @@ function Feed({ projects, go, single }) {
     .sort((a, b) => b.time - a.time);
   return (
     <div className="panel feed">
-      <h3>{single ? "Public receipts" : "Recent activity"}</h3>
+      <h3>
+        {single && projects[0]?.browser
+          ? "Demo receipts"
+          : single
+            ? "Public receipts"
+            : "Recent activity"}
+      </h3>
       {!items.length && <p>Funding and card receipts will appear here.</p>}
       {items.map((r, i) => (
         <button
@@ -502,54 +534,75 @@ function Detail({ p, go, open, act }) {
             </p>
           </div>
           <div className="panel badge">
-            <h3>Share this project</h3>
-            <button
-              className="btn full"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(link);
-                  share(true);
-                } catch {
-                  share("manual");
-                }
-              }}
-            >
-              <Clipboard size={15} />
-              {shared === true ? "Copied link" : "Copy sponsor link"}
-            </button>
-            {shared === "manual" && (
-              <input readOnly value={link} onFocus={(e) => e.target.select()} />
+            {" "}
+            {p.browser ? (
+              <>
+                <h3>README badge preview</h3>
+                <div className="line fine">
+                  <Activity size={17} className="lime" /> KeepAlive · Demo ·{" "}
+                  {p.days}d funded
+                </div>
+                <p className="fine">
+                  Saved only in this browser. Shared sponsorship links and live
+                  README badges require a shared database.
+                </p>
+              </>
+            ) : (
+              <>
+                <h3>Share this project</h3>
+                <button
+                  className="btn full"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(link);
+                      share(true);
+                    } catch {
+                      share("manual");
+                    }
+                  }}
+                >
+                  <Clipboard size={15} />
+                  {shared === true ? "Copied link" : "Copy sponsor link"}
+                </button>
+                {shared === "manual" && (
+                  <input
+                    readOnly
+                    value={link}
+                    onFocus={(e) => e.target.select()}
+                  />
+                )}
+                <h3 className="form-title">Live README badge</h3>
+                <img
+                  src={badge + "?days=" + p.days}
+                  alt={`${p.days} days funded`}
+                />
+                <button
+                  className="btn full"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(markdown);
+                      copy(true);
+                    } catch {
+                      copy("manual");
+                    }
+                  }}
+                >
+                  <Clipboard size={15} />
+                  {copied === true ? "Copied Markdown" : "Copy Markdown"}
+                </button>
+                {copied === "manual" && (
+                  <textarea
+                    readOnly
+                    value={markdown}
+                    onFocus={(e) => e.target.select()}
+                  />
+                )}
+                <p className="fine">
+                  Updates with the balance. Public READMEs require a publicly
+                  hosted URL.
+                </p>
+              </>
             )}
-            <h3 className="form-title">Live README badge</h3>
-            <img
-              src={badge + "?days=" + p.days}
-              alt={`${p.days} days funded`}
-            />
-            <button
-              className="btn full"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(markdown);
-                  copy(true);
-                } catch {
-                  copy("manual");
-                }
-              }}
-            >
-              <Clipboard size={15} />
-              {copied === true ? "Copied Markdown" : "Copy Markdown"}
-            </button>
-            {copied === "manual" && (
-              <textarea
-                readOnly
-                value={markdown}
-                onFocus={(e) => e.target.select()}
-              />
-            )}
-            <p className="fine">
-              Updates with the balance. Public READMEs require a publicly hosted
-              URL.
-            </p>
           </div>
         </aside>
         <div className="stack">
@@ -600,7 +653,7 @@ function Detail({ p, go, open, act }) {
               <div className="row wrap">
                 <button
                   className="btn"
-                  disabled={!p.balance}
+                  disabled={p.balance <= 0}
                   onClick={() => open("buy", p)}
                 >
                   Test purchase
@@ -610,9 +663,11 @@ function Detail({ p, go, open, act }) {
                     Refresh charges
                   </button>
                 )}
-                <button className="btn" onClick={() => open("verify", p)}>
-                  {p.verified ? "Refresh GitHub" : "Verify repository"}
-                </button>
+                {!p.browser && (
+                  <button className="btn" onClick={() => open("verify", p)}>
+                    {p.verified ? "Refresh GitHub" : "Verify repository"}
+                  </button>
+                )}
               </div>
               {p.checkedAt && (
                 <p className="fine">
@@ -624,15 +679,17 @@ function Detail({ p, go, open, act }) {
           )}
           <Feed projects={[p]} go={go} single />
           <p className="fine">
-            Only the merchant label, amount and date are shared. A card receipt
-            does not prove that the purchase served this repository.
+            {!p.browser &&
+              "Only the merchant label, amount and date are shared. "}
+            A card receipt does not prove that the purchase served this
+            repository.
           </p>
         </div>
       </div>
     </>
   );
 }
-function Budget({ p, submit, busy, provider }) {
+function Budget({ p, submit, busy, provider, browser, shared }) {
   const [costs, set] = useState(
     p ? p.costs.map((n) => n / 100) : [20, 10, 0, 0],
   );
@@ -648,9 +705,11 @@ function Budget({ p, submit, busy, provider }) {
       <p>
         {p
           ? "Adjust your monthly estimates."
-          : "Start a " +
-            (provider ? "Vibed sandbox" : "demo") +
-            " project. You can verify repository ownership after creation."}
+          : browser
+            ? "Try a project with simulated expenses and funding."
+            : "Start a " +
+              (provider ? "Vibed sandbox" : "demo") +
+              " project. You can verify repository ownership after creation."}
       </p>
       {!p && (
         <>
@@ -722,8 +781,11 @@ function Budget({ p, submit, busy, provider }) {
       </button>
       {!p && (
         <p className="fine">
-          Project information is public to this instance. Management is tied to
-          this browser.
+          {browser
+            ? "Saved only in this browser. Clearing site data removes your demo."
+            : shared
+              ? "Anyone with the link can view this project. Verify your repository to list it publicly. Management is tied to this browser."
+              : "Project information is public to this instance. Management is tied to this browser."}
         </p>
       )}
     </form>
@@ -761,7 +823,8 @@ function Sponsor({ p, act, go, close, busy }) {
           className="btn primary full"
           onClick={() => go("/project/" + p.id)}
         >
-          See public receipt <ArrowRight size={17} />
+          {p.browser ? "See demo receipt" : "See public receipt"}{" "}
+          <ArrowRight size={17} />
         </button>
       </div>
     );
@@ -982,9 +1045,14 @@ function App() {
   const projects = data.projects;
   const project = projects.find((p) => path === "/project/" + p.id);
   const p = projects.find((p) => p.id === panel?.id);
+  const sequence = useRef(0);
   async function refresh() {
-    setData(await api("state"));
-    setReady(true);
+    const version = ++sequence.current;
+    const state = await api("state");
+    if (sequence.current === version) {
+      setData(state);
+      setReady(true);
+    }
   }
   function close() {
     setPanel(null);
@@ -1007,11 +1075,16 @@ function App() {
     };
     window.addEventListener("popstate", pop);
     refresh().catch((e) => setError(e.message));
+    const sync = () => {
+      if (browserApi) refresh().catch((e) => setError(e.message));
+    };
+    window.addEventListener("storage", sync);
     const timer = setInterval(() => {
-      if (!document.hidden) refresh().catch(() => {});
+      if (!document.hidden && !browserApi) refresh().catch(() => {});
     }, 12000);
     return () => {
       clearInterval(timer);
+      window.removeEventListener("storage", sync);
       window.removeEventListener("popstate", pop);
     };
   }, []);
@@ -1039,7 +1112,13 @@ function App() {
       <main className="page">
         {!panel && message}
         {!ready ? (
-          <p>Opening the project directory…</p>
+          error ? (
+            <button className="btn" onClick={() => location.reload()}>
+              Retry
+            </button>
+          ) : (
+            <p>Opening the project directory…</p>
+          )
         ) : path === "/activity" ? (
           <>
             <h2 className="heading">Activity</h2>
@@ -1056,6 +1135,7 @@ function App() {
           <Directory
             key={path}
             {...{ projects, go, act, open }}
+            browser={data.browser}
             my={path === "/my-projects"}
           />
         )}
@@ -1079,8 +1159,10 @@ function App() {
               <h3>Try it yourself</h3>
               <p>
                 Open a project, review a sponsorship and confirm the test
-                payment. Add your own project to test provider charges and
-                create an updating GitHub badge.
+                payment. Add your own project to test provider charges and{" "}
+                {data.browser
+                  ? "preview the runway badge. This demo saves changes in your browser only."
+                  : "create an updating GitHub badge."}
               </p>
               <p className="fine">
                 Sample projects and statistics are illustrative.{" "}
@@ -1125,6 +1207,8 @@ function App() {
             <Budget
               {...{ p, busy }}
               provider={data.sandbox}
+              browser={data.browser}
+              shared={data.shared}
               submit={async (b) => {
                 const result = await act(p, "budget", b);
                 if (result) go("/project/" + (result.id || p.id));

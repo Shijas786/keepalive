@@ -1,16 +1,9 @@
 import express from "express";
-import { DatabaseSync } from "node:sqlite";
-import { randomUUID as uuid } from "node:crypto";
+import { openStore } from "./storage.js";
+import { createHash, randomUUID as uuid } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import {
-  categories,
-  kinds,
-  days,
-  examples,
-  calcFees,
-  repoPattern,
-} from "./shared.js";
+import { categories, kinds, calcFees, repoPattern } from "./shared.js";
 import {
   vibed,
   Problem,
@@ -19,7 +12,6 @@ import {
   telegram,
 } from "./providers.js";
 
-const DAY = 86400000;
 const add = (xs) => xs.reduce((a, b) => a + b, 0);
 const valid = (amount, min, max) =>
   Number.isSafeInteger(amount) && amount >= min && amount <= max;
@@ -47,177 +39,65 @@ const mask = (description) =>
 
 export function createApp({
   file = "keepalive.sqlite",
+  databaseUrl,
+  pool,
+  secure = process.env.SECURE_COOKIE === "1",
   provider = vibed(),
   verifyRepo = repository,
   alert = telegram,
   clock = Date.now,
 } = {}) {
   const app = express();
-  const db = new DatabaseSync(file);
-  db.exec(`PRAGMA journal_mode=WAL;
- CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, data TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY);
- CREATE TABLE IF NOT EXISTS saves(user TEXT, project TEXT, PRIMARY KEY(user,project));
- CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, project TEXT,user TEXT, data TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY);
- CREATE TABLE IF NOT EXISTS ledger(id TEXT PRIMARY KEY, project TEXT,user TEXT,kind TEXT,amount INTEGER,label TEXT,time INTEGER);`);
-  app.locals.close = () => db.close();
-  const query = (sql) => db.prepare(sql);
-  const save = (p) =>
-    query("INSERT OR REPLACE INTO projects VALUES(?,?)").run(
-      p.id,
-      JSON.stringify(p),
-    );
-  const get = (id) => {
-    const row = query("SELECT data FROM projects WHERE id=?").get(id);
-    check(row, "Project not found.", 404);
-    return JSON.parse(row.data);
-  };
-  const projects = () =>
-    query("SELECT data FROM projects")
-      .all()
-      .map((r) => JSON.parse(r.data));
-  const entry = (id, p, user, kind, amount, label, time = clock()) =>
-    query("INSERT OR IGNORE INTO ledger VALUES(?,?,?,?,?,?,?)").run(
-      id,
-      p.id,
-      user,
-      kind,
-      amount,
-      label,
-      time,
-    );
-  const store = (o) =>
-    query("INSERT OR REPLACE INTO orders VALUES(?,?,?,?)").run(
-      o.id,
-      o.project,
-      o.user,
-      JSON.stringify(o),
-    );
-  const order = (id) => {
-    const row = query("SELECT data FROM orders WHERE id=?").get(id);
-    check(row, "Order not found.", 404);
-    return JSON.parse(row.data);
-  };
-  const locked = new Set();
-  async function exclusive(id, fn) {
-    check(!locked.has(id), "Project is updating. Try again in a moment.", 409);
-    locked.add(id);
-    try {
-      return await fn();
-    } finally {
-      locked.delete(id);
-    }
-  }
-  const tx = (fn) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      fn();
-      db.exec("COMMIT");
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
-  const now = clock();
-  tx(() =>
-    examples.forEach(
-      ([id, name, repo, k, description, usd, balance, backers, icon]) => {
-        if (query("SELECT 1 FROM projects WHERE id=?").get(id)) return;
-        const p = {
-          id,
-          name,
-          repo,
-          kind: kinds[k],
-          description,
-          costs: usd.map((c) => 100 * c),
-          backers,
-          icon,
-          sample: true,
-          card: "example-" + id,
-          created: now - 32 * DAY,
-        };
-        save(p);
-        entry(
-          uuid(),
-          p,
-          null,
-          "fund",
-          balance * 100 + add(p.costs),
-          "Community funding",
-          now - 29 * DAY,
-        );
-        p.costs.forEach((cost, i) => {
-          if (cost)
-            entry(
-              uuid(),
-              p,
-              null,
-              "expense",
-              -cost,
-              ["Railway", "Supabase", "OpenAI", "GitHub"][i],
-              now - (i + 1) * DAY,
-            );
-        });
-      },
-    ),
+  app.disable("x-powered-by");
+  const {
+    init,
+    run,
+    exists,
+    save,
+    get,
+    projects,
+    entry,
+    store,
+    order,
+    providerOrder,
+    stats,
+    directory,
+    limit,
+    exclusive,
+    close,
+  } = openStore({ file, databaseUrl, pool, clock });
+  app.locals.close = close;
+  app.use(async (req, res, next) => {
+    res.set({
+      "X-Content-Type-Options": "nosniff",
+      "Referrer-Policy": "strict-origin-when-cross-origin",
+      "X-Frame-Options": "DENY",
+    });
+    if (req.path.startsWith("/api/"))
+      res.set("Cache-Control", "private, no-store");
+    if (req.path.startsWith("/api/") || req.path.startsWith("/badge/"))
+      await init();
+    next();
+  });
+  app.get("/api/health", (req, res) =>
+    res.json({
+      status: "ok",
+      storage: databaseUrl || pool ? "postgres" : "sqlite",
+      payments: provider ? "sandbox" : "simulated",
+    }),
   );
-  function stats(p) {
-    const r =
-      query(`SELECT coalesce(sum(amount),0) balance,coalesce(sum(CASE WHEN kind='fund' THEN amount ELSE 0 END),0) funded,
-    count(distinct CASE WHEN kind='fund' THEN user END) backers FROM ledger WHERE project=?`).get(
-        p.id,
-      );
-    const monthly = add(p.costs);
-    return {
-      ...r,
-      backers: r.backers + (p.backers || 0),
-      monthly,
-      days: days(Math.max(0, r.balance), monthly),
-    };
-  }
-  function view(p, user) {
-    const { owner, card, proof, pending, ...safe } = p;
-    const prior = pending ? order(pending) : null;
-    const checkout =
-      prior?.user === user
-        ? {
-            id: prior.id,
-            amount: prior.amount,
-            total: prior.total,
-            purpose: prior.purpose,
-            status: prior.status,
-            first: true,
-          }
-        : null;
-    return {
-      ...safe,
-      checkout,
-      ...stats(p),
-      issued: !!card,
-      mine: user === owner,
-      proof: user === owner && !p.verified ? proof : undefined,
-      saved: !!query("SELECT 1 FROM saves WHERE project=? AND user=?").get(
-        p.id,
-        user,
-      ),
-      receipts: query(
-        "SELECT kind,amount,label,time,user=? AS mine FROM ledger WHERE project=? ORDER BY time DESC,rowid DESC",
-      ).all(user, p.id),
-    };
-  }
   async function notify(p) {
-    const s = stats(p);
+    const s = await stats(p);
     if (s.days > 7) {
       if (p.alerted) {
         delete p.alerted;
-        save(p);
+        await save(p);
       }
       return;
     }
     if (!p.alerted && (await alert({ ...p, ...s }).catch(() => false))) {
       p.alerted = true;
-      save(p);
+      await save(p);
     }
   }
   async function finish(p, o) {
@@ -235,9 +115,9 @@ export function createApp({
           p.pending === o.id
         ) {
           delete p.pending;
-          save(p);
+          await save(p);
         }
-        store(o);
+        await store(o);
         return;
       }
       check(
@@ -249,42 +129,38 @@ export function createApp({
       );
       p.card = result.card_id;
     } else p.card ||= "demo-" + p.id;
-    tx(() => {
-      entry("order-" + o.id, p, o.user, "fund", o.amount, o.purpose);
-      o.status = "completed";
-      if (p.pending === o.id) delete p.pending;
-      save(p);
-      store(o);
-    });
+    await entry("order-" + o.id, p, o.user, "fund", o.amount, o.purpose);
+    o.status = "completed";
+    if (p.pending === o.id) delete p.pending;
+    await save(p);
+    await store(o);
     await notify(p);
   }
   async function sync(p) {
     check(provider && p.sandbox && p.card, "No sandbox virtual card.", 409);
     const rows = await provider.history(p.card);
-    tx(() => {
-      for (const t of rows) {
-        if (!t.id || t.status !== "success") continue;
-        const cents = Math.round(t.amount_usd * 100);
-        if (!Number.isSafeInteger(cents) || !cents) continue;
-        // Positive rows can also be card loads already accounted for through /payments.
-        if (
-          cents > 0 &&
-          t.type !== "refund" &&
-          !/\brefund\b/i.test(t.description)
-        )
-          continue;
-        const date = Date.parse(t.date);
-        entry(
-          "vibed-" + p.card + ":" + t.id,
-          p,
-          null,
-          cents > 0 ? "refund" : "expense",
-          cents,
-          mask(t.description),
-          Number.isFinite(date) ? date : clock(),
-        );
-      }
-    });
+    for (const t of rows) {
+      if (!t.id || t.status !== "success") continue;
+      const cents = Math.round(t.amount_usd * 100);
+      if (!Number.isSafeInteger(cents) || !cents) continue;
+      // Positive rows can also be card loads already accounted for through /payments.
+      if (
+        cents > 0 &&
+        t.type !== "refund" &&
+        !/\brefund\b/i.test(t.description)
+      )
+        continue;
+      const date = Date.parse(t.date);
+      await entry(
+        "vibed-" + p.card + ":" + t.id,
+        p,
+        null,
+        cents > 0 ? "refund" : "expense",
+        cents,
+        mask(t.description),
+        Number.isFinite(date) ? date : clock(),
+      );
+    }
     await notify(p);
   }
   app.post(
@@ -301,31 +177,34 @@ export function createApp({
         event.livemode === false && typeof event.id === "string",
         "Only sandbox events are accepted.",
       );
-      if (query("SELECT 1 FROM events WHERE id=?").get(event.id))
+      if (await exists("SELECT 1 FROM events WHERE id=?", event.id))
         return res.sendStatus(204);
       if (event.type === "payment.completed") {
         const id = event.data?.payment?.id;
-        const row = query(
-          "SELECT data FROM orders WHERE json_extract(data,'$.provider')=?",
-        ).get(id || "");
+        const row = await providerOrder(id || "");
         if (row) {
           const o = JSON.parse(row.data);
-          await exclusive(o.project, () => finish(get(o.project), order(o.id)));
+          await exclusive(o.project, async () =>
+            finish(await get(o.project), await order(o.id)),
+          );
         }
       }
       if (event.type === "card.transaction" && event.data?.card_id) {
-        const p = projects().find(
+        const p = (await projects()).find(
           (p) => p.sandbox && p.card === event.data.card_id,
         );
-        if (p) await exclusive(p.id, () => sync(p));
+        if (p) await exclusive(p.id, async () => sync(await get(p.id)));
       }
-      query("INSERT OR IGNORE INTO events VALUES(?)").run(event.id);
+      await run(
+        "INSERT INTO events VALUES(?) ON CONFLICT DO NOTHING",
+        event.id,
+      );
       res.sendStatus(204);
     },
   );
-  app.get("/badge/:id.svg", (req, res) => {
-    const p = get(req.params.id);
-    const d = stats(p).days;
+  app.get("/badge/:id.svg", async (req, res) => {
+    const p = await get(req.params.id);
+    const d = (await stats(p)).days;
     const label = (p.sandbox ? "sandbox" : "demo") + " · " + d + "d funded";
     res
       .set("Cache-Control", "public,max-age=60")
@@ -334,46 +213,63 @@ export function createApp({
         `<svg xmlns="http://www.w3.org/2000/svg" width="250" height="26" role="img" aria-label="KeepAlive ${label}"><rect width="250" height="26" rx="6" fill="#141918"/><path stroke="#b7f46a" fill="none" stroke-width="2" d="M7 13h4l3-6 4 13 3-7h5"/><g font-family="Verdana,sans-serif" font-size="11"><text fill="white" x="31" y="17">KeepAlive</text><text fill="#b7f46a" x="100" y="17">${label}</text></g></svg>`,
       );
   });
-  app.use("/api", express.json({ limit: "10kb" }), (req, res, next) => {
-    res.set("Cache-Control", "no-store");
-    if (req.method === "POST")
+  app.use("/api", express.json({ limit: "10kb" }), async (req, res, next) => {
+    const write = req.method === "POST";
+    if (write)
       check(
         req.is("application/json") &&
           req.body &&
           typeof req.body === "object" &&
+          !Array.isArray(req.body) &&
           (!req.get("Origin") ||
-            req.get("Origin").split("/")[2] === req.get("host")),
+            req.get("Origin") ===
+              `${secure ? "https" : req.protocol}://${req.get("host")}`) &&
+          (!req.get("Sec-Fetch-Site") ||
+            req.get("Sec-Fetch-Site") === "same-origin"),
         "Invalid request.",
         403,
       );
+    const ip =
+      (process.env.VERCEL === "1" && req.get("x-vercel-forwarded-for")) ||
+      req.ip;
+    const key = createHash("sha256")
+      .update(ip || "unknown")
+      .digest("hex");
+    if (write) {
+      await limit("write:" + key, 60, 60000);
+      if (req.path === "/projects" || req.path.endsWith("/verify"))
+        await limit("create:" + key, 10, 3600000);
+    }
     let id = req.headers.cookie?.match(
       /(?:^|; *)ka=([a-f0-9-]{36})(?:;|$)/,
     )?.[1];
-    if (!id || !query("SELECT id FROM sessions WHERE id=?").get(id)) {
-      check(req.method === "GET", "Refresh the project directory first.", 401);
+    if (!id || !(await exists("SELECT id FROM sessions WHERE id=?", id))) {
+      check(
+        req.method === "GET" && req.path === "/state",
+        "Refresh the project directory first.",
+        401,
+      );
+      await limit("session:" + key, 120, 60000);
       id = uuid();
-      query("INSERT INTO sessions VALUES(?)").run(id);
+      await run("INSERT INTO sessions VALUES(?)", id);
       res.cookie("ka", id, {
         httpOnly: true,
         sameSite: "lax",
-        secure: process.env.SECURE_COOKIE === "1",
-        maxAge: 90 * DAY,
+        secure,
+        maxAge: 90 * 86400000,
       });
     }
     req.user = id;
     next();
   });
-  app.get("/api/state", (req, res) => {
-    const all = projects().sort(
-      (a, b) =>
-        Number(!!a.sample) - Number(!!b.sample) || b.created - a.created,
-    );
+  app.get("/api/state", async (req, res) => {
     res.json({
-      projects: all.map((p) => view(p, req.user)),
+      projects: await directory(req.user, req.query.project),
       sandbox: !!provider,
+      shared: !!(databaseUrl || pool),
     });
   });
-  app.post("/api/projects", (req, res) => {
+  app.post("/api/projects", async (req, res) => {
     const { name, repo, kind, description, costs } = req.body;
     check(
       [name, repo, description].every(
@@ -399,21 +295,33 @@ export function createApp({
       icon: kinds.indexOf(kind),
       sandbox: !!provider,
     };
-    save(p);
+    await exclusive("keepalive:create", async () => {
+      const all = await projects();
+      check(
+        all.length < 250 && all.filter((x) => x.owner === req.user).length < 10,
+        "Demo project limit reached.",
+        429,
+      );
+      await save(p);
+    });
     res.json({ id: p.id });
   });
   app.post("/api/projects/:id/:op", async (req, res) => {
     const { id, op } = req.params;
-    await exclusive(id, async () => {
-      const p = get(id),
+    const result = await exclusive(id, async () => {
+      const p = await get(id),
         user = req.user,
         b = req.body;
       if (op === "save") {
         if (b.saved)
-          query("INSERT OR IGNORE INTO saves VALUES(?,?)").run(user, id);
+          await run(
+            "INSERT INTO saves VALUES(?,?) ON CONFLICT DO NOTHING",
+            user,
+            id,
+          );
         else
-          query("DELETE FROM saves WHERE user=? AND project=?").run(user, id);
-        return res.json({ ok: true });
+          await run('DELETE FROM saves WHERE "user"=? AND project=?', user, id);
+        return { ok: true };
       }
       if (op === "quote") {
         check(
@@ -422,7 +330,7 @@ export function createApp({
           "Choose $5 to $1,000 and a purpose.",
         );
         if (p.pending) {
-          const prior = order(p.pending);
+          const prior = await order(p.pending);
           if (prior.sandbox) await finish(p, prior);
           if (p.pending) {
             check(
@@ -435,7 +343,7 @@ export function createApp({
               "Finish the first checkout with its original amount.",
               409,
             );
-            return res.json({ id: prior.id, total: prior.total, first: true });
+            return { id: prior.id, total: prior.total, first: true };
           }
         }
         const o = {
@@ -462,14 +370,14 @@ export function createApp({
           o.provider = quote.id;
           if (!p.card) {
             p.pending = o.id;
-            save(p);
+            await save(p);
           }
         } else o.total = o.amount + calcFees(o.amount, !p.card);
-        store(o);
-        return res.json({ id: o.id, total: o.total, first: !p.card });
+        await store(o);
+        return { id: o.id, total: o.total, first: !p.card };
       }
       if (op === "pay") {
-        const o = order(b.id || "");
+        const o = await order(b.id || "");
         check(
           o.user === user && o.project === id,
           "Order does not belong to this session.",
@@ -486,18 +394,23 @@ export function createApp({
           await provider.pay(o);
           await finish(p, o);
         }
-        return res.json({ status: o.status });
+        return { status: o.status };
       }
       check(p.owner === user, "Only the maintainer can do this.", 403);
       if (op === "budget") {
         checkCosts(b.costs);
         p.costs = b.costs;
-        save(p);
+        await save(p);
         await notify(p);
       } else if (op === "verify") {
         const verified = await verifyRepo(p);
+        if (databaseUrl || pool)
+          await run(
+            "SELECT pg_advisory_xact_lock(hashtext(?))",
+            "keepalive:verify",
+          );
         check(
-          !projects().some(
+          !(await projects()).some(
             (x) =>
               x.verified &&
               x.repo.toLowerCase() === p.repo.toLowerCase() &&
@@ -507,7 +420,7 @@ export function createApp({
           409,
         );
         Object.assign(p, verified);
-        save(p);
+        await save(p);
       } else if (op === "sync") await sync(p);
       else if (op === "purchase") {
         const { merchant, amount, requestId } = b;
@@ -527,31 +440,43 @@ export function createApp({
           "Check merchant and purchase amount.",
         );
         const key = `buy-${id}-${requestId}`;
-        if (!query("SELECT 1 FROM events WHERE id=?").get(key)) {
+        if (!(await exists("SELECT 1 FROM events WHERE id=?", key))) {
           check(
-            p.card && stats(p).balance >= amount,
+            p.card && (await stats(p)).balance >= amount,
             "Not enough virtual card balance.",
           );
           if (p.sandbox) {
             check(provider, "Sandbox unavailable.", 503);
             await provider.buy(p.card, merchant, amount, key);
             await sync(p);
-          } else entry(key, p, null, "expense", -amount, merchant);
-          query("INSERT OR IGNORE INTO events VALUES(?)").run(key);
+          } else await entry(key, p, null, "expense", -amount, merchant);
+          await run("INSERT INTO events VALUES(?) ON CONFLICT DO NOTHING", key);
           if (!p.sandbox) await notify(p);
         }
       } else throw new Problem("Unknown action.", 404);
-      res.json({ ok: true });
+      return { ok: true };
     });
+    res.json(result);
   });
-  app.use("/api", (err, req, res, next) =>
-    res.status(err instanceof Problem ? err.status : 502).json({
-      error:
-        err instanceof Problem
-          ? err.message
-          : "Request failed. Check configuration and try again.",
-    }),
+  app.use("/api", (req, res) =>
+    res.status(404).json({ error: "Route not found." }),
   );
+  app.use((err, req, res, next) => {
+    const bodyError =
+      err.type === "entity.parse.failed" || err.type === "entity.too.large";
+    res
+      .status(
+        err instanceof Problem ? err.status : bodyError ? err.status : 503,
+      )
+      .json({
+        error:
+          err instanceof Problem
+            ? err.message
+            : bodyError
+              ? "Invalid request body."
+              : "Service unavailable. Please retry.",
+      });
+  });
   app.use(express.static(resolve("dist")));
   app.get("/project/:id", (req, res) =>
     res.sendFile(resolve("dist/index.html")),
@@ -567,7 +492,9 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   const port = Number(process.env.PORT || 3000);
-  createApp().listen(port, process.env.HOST || "127.0.0.1", () =>
-    console.log(`KeepAlive on port ${port}`),
+  createApp({ databaseUrl: process.env.DATABASE_URL }).listen(
+    port,
+    process.env.HOST || "127.0.0.1",
+    () => console.log(`KeepAlive on port ${port}`),
   );
 }

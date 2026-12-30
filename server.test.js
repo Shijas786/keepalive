@@ -206,3 +206,112 @@ test("GitHub proof and Telegram alert stay opt-in", async () => {
     true,
   );
 });
+
+test("Postgres: durable session ownership, shared link, receipt replay, limits and badges", async (t) => {
+  const { PGlite } = await import("@electric-sql/pglite");
+  const db = new PGlite();
+  t.after(() => db.close());
+  const pool = {
+    query: (sql, args) => db.query(sql, args),
+    connect: async () => ({ query: pool.query, release() {} }),
+    end() {},
+  };
+  const { owner, guest, base, id, prefix, view } = await fixture(t, { pool });
+  assert.equal((await guest("state")).projects.length, 9);
+  const shared = () =>
+    guest("state?project=" + id).then((s) =>
+      s.projects.find((p) => p.id === id),
+    );
+  assert.equal((await shared()).mine, false);
+  assert.equal((await shared()).proof, undefined);
+  const quote = await guest(prefix + "quote", {
+    amount: 2500,
+    purpose: "Hosting",
+  });
+  await guest(prefix + "pay", quote);
+  await guest(prefix + "pay", quote);
+  const charge = { merchant: "Railway", amount: 1000, requestId: randomUUID() };
+  await owner(prefix + "purchase", charge);
+  await owner(prefix + "purchase", charge);
+  assert.equal((await view()).balance, 1500);
+  assert.equal((await shared()).receipts.length, 2);
+  assert.match(
+    await (await fetch(base + "/badge/" + id + ".svg")).text(),
+    /22d funded/,
+  );
+  const second = await fixture(t, { pool });
+  assert.equal(
+    (await second.guest("state?project=" + id)).projects.find(
+      (p) => p.id === id,
+    ).balance,
+    1500,
+  );
+  for (let i = 0; i < 8; i++) await owner("projects", project);
+  await owner("projects", project, 429);
+});
+test("public API rejects cross-origin writes and malformed bodies and marks cookies secure", async (t) => {
+  const { base } = await fixture(t, { secure: true });
+  const response = await fetch(base + "/api/state");
+  assert.match(
+    response.headers.get("set-cookie"),
+    /HttpOnly; Secure; SameSite=Lax/,
+  );
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  const headers = {
+    "content-type": "application/json",
+    cookie: response.headers.get("set-cookie").split(";")[0],
+  };
+  const send = (body, extra) =>
+    fetch(base + "/api/projects", {
+      method: "POST",
+      headers: { ...headers, ...extra },
+      body,
+    });
+  assert.equal(
+    (await send("{}", { origin: "https://wrong.example" })).status,
+    403,
+  );
+  assert.equal((await send("{")).status, 400);
+  assert.equal(
+    (await send(JSON.stringify({ data: "x".repeat(11000) }))).status,
+    413,
+  );
+  assert.equal((await fetch(base + "/badge/missing.svg")).status, 404);
+});
+test("isolated demo persists reloads and prevents duplicate payments and purchases", async () => {
+  const { browserApi } = await import("./demo.js");
+  let value;
+  const storage = {
+    getItem: () => value,
+    setItem: (_, v) => {
+      value = v;
+    },
+  };
+  const api = (path, b) => browserApi(path, b, storage);
+  assert.equal((await api("state")).projects.length, 9);
+  const { id } = await api("projects", project);
+  const op = (name, b) => api(`projects/${id}/${name}`, b);
+  const quote = await op("quote", { amount: 2500, purpose: "Hosting" });
+  assert.equal(quote.total, 3610);
+  await op("pay", quote);
+  await op("pay", quote);
+  const expense = {
+    merchant: "Railway",
+    amount: 1000,
+    requestId: randomUUID(),
+  };
+  await op("purchase", expense);
+  await op("purchase", expense);
+  await op("budget", { costs: [5000, 1000, 0, 0] });
+  await op("save", { saved: true });
+  const p = (await api("state")).projects[0];
+  assert.equal(p.balance, 1500);
+  assert.equal(p.days, 7);
+  assert.equal(p.saved, true);
+  assert.equal(p.receipts.length, 2);
+  assert.equal(p.backers, 1);
+  assert.equal(p.browser, true);
+  await assert.rejects(async () =>
+    op("purchase", { ...expense, amount: 2000, requestId: randomUUID() }),
+  );
+});

@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": "24.x"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.js",
@@ -17,11 +17,13 @@
     "@fontsource-variable/geist-mono": "^5.2.0",
     "express": "^5.1.0",
     "lucide-react": "^0.545.0",
+    "pg": "^8.23.1",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "three": "^0.188.0"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "prettier": "^3.6.2",
     "vite": "^7.3.0"
   }
