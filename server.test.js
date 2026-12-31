@@ -6,7 +6,6 @@ import { createApp } from "./server.js";
 import { webhookEndpoint } from "./api/webhook.js";
 import { vibed, repository, telegram, sandboxSettings } from "./providers.js";
 import { calcFees, days, coverage, emergency, runwayDate } from "./shared.js";
-import { guidedDemo } from "./demo.js";
 
 test("runway forecasts use calendar days and exclude checkout fees from coverage", () => {
   const start = new Date(2026, 11, 31);
@@ -19,26 +18,6 @@ test("runway forecasts use calendar days and exclude checkout fees from coverage
   assert.equal(coverage(500, 20000), "less than a day");
   assert.equal(emergency({ days: days(699, 3000) }), true);
   assert.equal(emergency({ days: 7 }), false);
-});
-
-test("guided sponsorship is repeatable and isolated from the project ledger", () => {
-  const steps = guidedDemo();
-  assert.deepEqual(
-    steps.map((p) => [p.balance, p.days, p.receipts.length, emergency(p)]),
-    [
-      [400, 4, 0, true],
-      [1400, 14, 1, false],
-      [900, 9, 2, false],
-    ],
-  );
-  assert.deepEqual(
-    steps[2].receipts.map((r) => [r.label, r.amount]),
-    [
-      ["Railway", -500],
-      ["Hosting", 1000],
-    ],
-  );
-  assert.equal(guidedDemo()[0].balance, 400);
 });
 
 const project = {

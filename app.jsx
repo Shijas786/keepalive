@@ -27,7 +27,6 @@ import {
   Triangle,
   Coins,
   CircleHelp,
-  CirclePlay,
   CalendarDays,
   Compass,
   CreditCard,
@@ -54,7 +53,7 @@ import {
   coverage,
   runwayDate,
 } from "./shared.js";
-import { guidedDemo, browserApi as simulate } from "./demo.js";
+import { browserApi as simulate } from "./demo.js";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "./style.css";
@@ -282,7 +281,7 @@ function Header({ go, path, open, data }) {
     </header>
   );
 }
-function Hero({ projects, browser, open }) {
+function Hero({ projects, browser }) {
   const stats = [
     [Box, projects.length, "Projects"],
     [Users, total(projects.map((p) => p.backers)), "Sponsors"],
@@ -321,9 +320,6 @@ function Hero({ projects, browser, open }) {
             </>
           )}
         </p>
-        <button className="btn primary try-demo" onClick={() => open("tour")}>
-          <CirclePlay size={18} /> Try guided demo
-        </button>
         <div className="stats">
           {stats.map(([Icon, n, label]) => (
             <div key={label}>
@@ -392,7 +388,7 @@ function Directory({ projects, go, open, act, my, browser }) {
   if (sort === "Most sponsors") list.sort((a, b) => b.backers - a.backers);
   return (
     <>
-      {!my && <Hero projects={projects} browser={browser} open={open} />}
+      {!my && <Hero projects={projects} browser={browser} />}
       <div className="spread section-title">
         <h2>
           {my ? "My projects" : "Explore projects"}{" "}
@@ -866,66 +862,6 @@ function Budget({ p, submit, busy, provider, browser, shared }) {
     </form>
   );
 }
-function GuidedDemo({ close }) {
-  const [steps] = useState(guidedDemo);
-  const [step, setStep] = useState(0);
-  const p = steps[step];
-  const titles = [
-    "A project needs help",
-    "Your sponsorship landed",
-    "Follow the receipts",
-  ];
-  const instructions = [
-    "Pulseboard budgets $30 a month for hosting and storage. Try adding $10 to its virtual card.",
-    "Your $10 covers 10 more days. Now see what happens when the maintainer pays a hosting bill.",
-    "The $5 Railway bill reduced runway by 5 days. The public ledger and README badge reflect the new balance.",
-  ];
-  return (
-    <>
-      <div className="overline">Guided demo · {step + 1} / 3</div>
-      <div aria-live="polite">
-        <h2>{titles[step]}</h2>
-        <p>{instructions[step]}</p>
-        <section className="tour-card">
-          <div className="mini">
-            <Scene level={p.days} />
-          </div>
-          <span>Pulseboard · Virtual card</span>
-          <b>{money(p.balance)}</b>
-          <Meter p={p} />
-        </section>
-        {p.receipts.map((r) => (
-          <div className="spread tour-row" key={r.kind}>
-            <span className="line">
-              {r.mine ? <Heart size={15} /> : <ReceiptText size={15} />}
-              {r.mine ? "Your sponsorship" : r.label + " · Hosting"}
-            </span>
-            <b className={r.mine ? "lime" : ""}>
-              {r.mine ? "+" : "−"}
-              {money(Math.abs(r.amount))}
-            </b>
-          </div>
-        ))}
-        {step === 2 && (
-          <div className="spread tour-row">
-            <span>README preview</span>
-            <span className="tour-badge">KeepAlive · {p.days}d funded</span>
-          </div>
-        )}
-      </div>
-      <button
-        className="btn primary full"
-        onClick={step === 2 ? close : () => setStep(step + 1)}
-      >
-        {["Sponsor $10", "Simulate $5 charge", "Explore projects"][step]}{" "}
-        <ArrowRight size={16} />
-      </button>
-      <p className="fine">
-        Simulation only. No real funds, account or saved changes.
-      </p>
-    </>
-  );
-}
 function Sponsor({ p, act, go, close, busy }) {
   const [amount, set] = useState(
       p.checkout ? String(p.checkout.amount / 100) : "25",
@@ -1182,12 +1118,7 @@ function Modal({ children, close, busy, label = "Project actions" }) {
 
 function App() {
   const [path, setPath] = useState(location.pathname),
-    [panel, setPanel] = useState(() =>
-      location.pathname === "/" &&
-      new URLSearchParams(location.search).get("demo") === "1"
-        ? { type: "tour" }
-        : null,
-    ),
+    [panel, setPanel] = useState(null),
     [data, setData] = useState({ projects: [] }),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -1205,8 +1136,6 @@ function App() {
     }
   }
   function close() {
-    if (location.search === "?demo=1")
-      history.replaceState({}, "", location.pathname);
     setPanel(null);
     setError("");
   }
@@ -1310,14 +1239,8 @@ function App() {
         </footer>
       </main>
       {panel && (
-        <Modal
-          close={close}
-          busy={busy}
-          label={panel.type === "tour" ? "Guided demo" : "Project actions"}
-        >
-          {panel.type === "tour" ? (
-            <GuidedDemo close={close} />
-          ) : panel.type === "help" ? (
+        <Modal close={close} busy={busy}>
+          {panel.type === "help" ? (
             <>
               <h2>How KeepAlive works</h2>
               <p>

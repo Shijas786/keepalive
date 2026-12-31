@@ -1,6 +1,6 @@
 # KeepAlive
 
-[Live sandbox](https://keepalive-oss.vercel.app) · [Try the guided demo](https://keepalive-oss.vercel.app/?demo=1) · [Cards track walkthrough](SUBMISSION.md)
+[Live sandbox](https://keepalive-oss.vercel.app) · [Cards track submission](SUBMISSION.md)
 
 ![KeepAlive pixel island and funding overview](public/share.png)
 
@@ -8,13 +8,13 @@ An infrastructure sponsorship pilot for the Vibed Cards track. A project publish
 
 ## Try it in under a minute
 
-Select **Try guided demo**. Pulseboard starts with $4 against a $30 monthly budget. Sponsor $10, then simulate a $5 hosting charge. Watch the estimate go from 4 to 14 to 9 days. This walkthrough runs in memory without changing the shared ledger or contacting the issuer.
+Open a project and select **Sponsor this project**. Enter an amount to see how many days it covers, then review the fees before confirming a test payment. Open the project again to check the receipt and updated runway.
 
 **Urgent** shows projects with fewer than seven full days funded. **Needs funding** includes projects below ten days. Dates project the current balance forward from today using whole days, not a known invoice schedule. Sponsorship coverage counts the load only, never the fees. Fractional days already on the card can make the total gain a day beyond the contribution's standalone estimate.
 
 ## Architecture
 
-- **React + Three.js** present the directory, sponsor checkout, public receipts, private virtual card and interactive walkthrough. Vite builds the frontend. The browser only calls KeepAlive.
+- **React + Three.js** present the directory, sponsor checkout, public receipts and private virtual card. Vite builds the frontend. The browser only calls KeepAlive.
 - **Express** resolves the HTTP-only session, checks permissions and sends idempotent requests to Vibed. Project checkout requests test USDC on Solana. Personal standard virtual cards use a separate provider balance and never appear in project receipts.
 - **Postgres or SQLite** stores project budgets, orders and ledger entries. The API and SVG badge read the same balance. Signed webhooks refresh issuer data; repeated deliveries do not credit a second time.
 

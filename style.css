@@ -214,13 +214,8 @@ nav svg {
 .hero p {
   font-size: 17px;
   color: #b2bcb9;
-  margin: 13px 0 20px;
+  margin: 13px 0 32px;
   letter-spacing: -0.25px;
-}
-.try-demo {
-  pointer-events: auto;
-  margin-bottom: 24px;
-  min-height: 43px;
 }
 .stats {
   gap: 0;
@@ -874,37 +869,6 @@ textarea {
 .impact strong {
   color: var(--green);
 }
-.tour-card {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
-  background: radial-gradient(ellipse at 85% 22%, #294736, #101916 65%);
-  border: 1px solid #32493d;
-  border-radius: 14px;
-  padding: 18px;
-  margin: 18px 0 12px;
-  font-size: 13px;
-  color: #d1e6d9;
-}
-.tour-card > b {
-  display: block;
-  font: 600 34px var(--mono);
-  color: white;
-  margin: 5px 0 18px;
-}
-.tour-row {
-  padding: 10px 0;
-  font-size: 13px;
-  border-bottom: 1px solid var(--edge);
-  flex-wrap: wrap;
-}
-.tour-badge {
-  font: 500 12px var(--mono);
-  background: #25381f;
-  color: var(--green);
-  padding: 5px 8px;
-  border-radius: 6px;
-}
 .breakdown .spread:last-child {
   padding-top: 12px;
   border-top: 1px dashed #394541;
@@ -1103,9 +1067,6 @@ textarea {
     max-width: 315px;
     margin: 9px 0 0;
   }
-  .try-demo {
-    margin: 14px 0 0;
-  }
   .desktop {
     display: none;
   }
@@ -1118,10 +1079,11 @@ textarea {
     );
   }
   .island {
-    top: 60%;
-    width: min(100%, 366px);
+    top: auto;
+    bottom: 55px;
+    width: min(93%, 350px);
     right: 50%;
-    transform: translate(50%, -45%);
+    transform: translateX(50%);
   }
   .stars,
   .gridlines {
@@ -1241,9 +1203,6 @@ textarea {
   }
   .hero .copy {
     padding: 18px 13px;
-  }
-  .stats {
-    margin-top: 166px;
   }
   .search {
     min-width: 0;
