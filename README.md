@@ -54,6 +54,14 @@ Use Node.js 24 and the Vite preset. `api/webhook.js` reads signed requests as ra
 - **Telegram**: server operator only. Set `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and `TELEGRAM_PROJECT` (the project's ID from its URL) for a chat you control. Updates to expenses, budget or sponsorship trigger a low-runway notification at seven days or fewer. It rearms after the estimate rises above seven. No timer or recurring reminders.
 - Optional server settings: `PORT`, `HOST` (defaults to loopback) and `SECURE_COOKIE=1` when served over HTTPS. Store secrets outside source control. For self-hosted SQLite use a persistent disk and trusted HTTPS reverse proxy that preserves the original Host header.
 
+## Project tokens
+
+After **Verify repository**, the maintainer can choose **Launch on Vibed** or **Link token** on the project page. Launching opens [Vibed's launchpad](https://vibed.cards/launchpad/new) in another tab. It uses real funds on Vibed, not KeepAlive's sandbox. KeepAlive never signs a transaction or launches a token. Paste the Solana mint address back into **Link token** after the token is indexed. Use **Edit token** to replace or unlink it.
+
+KeepAlive stores just the mint with the project. Repository verification does not establish ownership of the linked token. Visitors can check the mint on Solscan. Market data is informational: it doesn't change the card balance, receipts or runway.
+
+The server looks up the exact mint through [Jupiter Tokens](https://api.jup.ag/tokens/v2/search) for USD price, market cap and total holders. Optionally set `VIBED_TERMINAL_KEY` to a `pk_term_` key from the [Vibed Terminal tab](https://vibed.cards/developers) for preferred Vibed pricing. This is separate from the Cards API key. Jupiter supplements missing fields. The visible project page refreshes every minute, with a 30-second server cache. A dash means unavailable, not zero. Newly launched tokens may take time to appear. Browser-only simulation has no GitHub verification or token linking.
+
 ## My card (Vibed sandbox only)
 
 With both server-side Vibed settings configured, open **My card** (`/card`). Enter a fictional test mobile number with its country code and select **Get your card**. This issues a standard virtual card, separate from the online-only project sponsorship cards. Issuance and top-ups use the operator's prepaid test balance, not a sponsor or user wallet. HTTP 402 means the operator must replenish that balance. Issuance is limited to five requests per IP per hour.

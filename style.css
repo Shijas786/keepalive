@@ -686,6 +686,64 @@ aside {
   margin-top: 18px;
   min-height: 44px;
 }
+.project-token {
+  container-type: inline-size;
+}
+.project-token a {
+  text-decoration: none;
+  color: inherit;
+}
+.project-token a:hover {
+  color: var(--green);
+}
+.project-token .spread,
+.token-name {
+  flex-wrap: wrap;
+}
+.token-name {
+  margin: 16px 0;
+  font: 600 18px var(--mono);
+  overflow-wrap: anywhere;
+}
+.token-name a {
+  font: 13px var(--mono);
+  color: var(--dim);
+  gap: 3px;
+}
+.token-stats {
+  display: grid;
+  grid-template-columns: 1.35fr 1fr 1fr;
+  gap: 12px;
+  margin: 0;
+  padding: 15px;
+  border: 1px solid var(--edge);
+  border-radius: 11px;
+  background: #0e1213;
+}
+.token-stats dt {
+  color: var(--dim);
+  font-size: 13px;
+}
+.token-stats dd {
+  margin: 5px 0 0;
+  font: 520 16px var(--mono);
+  overflow-wrap: anywhere;
+}
+@container (max-width: 455px) {
+  .token-stats {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .token-stats div {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .token-stats dd {
+    margin: 0 0 0 auto;
+    font-size: 14px;
+  }
+}
 .badge img {
   display: block;
   max-width: 100%;
@@ -1028,6 +1086,9 @@ textarea {
   .detail-grid {
     display: flex;
     flex-direction: column;
+  }
+  .detail-grid:has(.project-token) > :is(aside, .stack) {
+    display: contents;
   }
   .badge {
     order: 2;

@@ -54,6 +54,7 @@ import {
   runwayDate,
 } from "./shared.js";
 import { browserApi as simulate } from "./demo.js";
+import { ProjectToken, TokenForm } from "./ProjectToken.jsx";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "./style.css";
@@ -677,6 +678,7 @@ function Detail({ p, go, open, act }) {
           </div>
         </aside>
         <div className="stack">
+          <ProjectToken {...{ p, open, api }} />
           <div className="panel">
             <div className="spread">
               <h3>Monthly infrastructure</h3>
@@ -740,6 +742,12 @@ function Detail({ p, go, open, act }) {
                   </button>
                 )}
               </div>
+              {!p.verified && !p.browser && (
+                <p className="fine">
+                  Verify your repository to link a Solana token or launch one on
+                  Vibed.
+                </p>
+              )}
               {p.checkedAt && (
                 <p className="fine">
                   GitHub Pages: {p.pages} · Checked {date(p.checkedAt)}
@@ -1273,6 +1281,8 @@ function App() {
             <Sponsor {...{ p, act, go, close, busy }} />
           ) : panel.type === "buy" ? (
             <Purchase {...{ p, act, close, busy }} />
+          ) : panel.type === "token" ? (
+            <TokenForm {...{ p, act, busy, close }} />
           ) : panel.type === "verify" ? (
             <>
               <h2>Verify GitHub</h2>

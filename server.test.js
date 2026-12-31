@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createApp } from "./server.js";
+import { tokenMarket } from "./market.js";
 import { webhookEndpoint } from "./api/webhook.js";
 import { vibed, repository, telegram, sandboxSettings } from "./providers.js";
 import { calcFees, days, coverage, emergency, runwayDate } from "./shared.js";
@@ -276,6 +277,122 @@ test("sandbox: reconcile payment and charge webhook replays without exposing car
   await owner(prefix + "sync", {});
   assert.equal((await view()).balance, 2000);
 });
+test("only verified maintainers can publish, replace or unlink a token", async (t) => {
+  const mint = "So11111111111111111111111111111111111111112";
+  const other = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263";
+  let searches = 0,
+    now = 0;
+  const market = tokenMarket({
+    clock: () => now,
+    key: "",
+    send: async (url, options) => {
+      searches++;
+      assert.equal(options.headers, undefined);
+      assert.equal(options.redirect, "error");
+      const address = new URL(url).searchParams.get("query");
+      return Response.json([
+        {
+          id: address === other ? other : mint,
+          symbol: "TEST",
+          mcap: 1200000,
+          usdPrice: 0.0000025,
+          holderCount: 3100,
+          extra: "not public",
+        },
+      ]);
+    },
+  });
+  const { owner, guest, view, prefix } = await fixture(t, {
+    market,
+    verifyRepo: async () => ({ verified: true }),
+  });
+  const path = prefix + "token";
+  await owner(path, { mint }, 403);
+  await owner(prefix + "verify", {});
+  await guest(path, { mint }, 403);
+  await guest(path, undefined, 404);
+  for (const bad of [
+    "",
+    "  ",
+    "0".repeat(44),
+    "https://example.org/mint",
+    1,
+    {},
+    undefined,
+  ])
+    await owner(path, { mint: bad }, 400);
+  assert.equal(searches, 0);
+  await owner(path, { mint: "  " + mint + " " });
+  assert.equal((await view(guest)).mint, mint);
+  assert.deepEqual(await guest(path), {
+    mint,
+    symbol: "TEST",
+    price: 0.0000025,
+    marketCap: 1200000,
+    holders: 3100,
+    source: "Jupiter",
+    checkedAt: 0,
+  });
+  assert.equal(searches, 1);
+  now = 60000;
+  await Promise.all([owner(path), guest(path)]);
+  assert.equal(searches, 2);
+  await owner(path, { mint: "a".repeat(43) }, 422);
+  assert.equal((await view()).mint, mint);
+  await guest(path, { mint: null }, 403);
+  await owner(path, { mint: other });
+  assert.equal((await guest(path)).mint, other);
+  assert.equal((await view()).balance, 0);
+  assert.equal((await view()).days, 0);
+  await owner(path, { mint: null });
+  assert.equal((await view(guest)).mint, undefined);
+  await guest(path, undefined, 404);
+});
+
+test("market lookups isolate Terminal keys, merge holder totals and reject unavailable data", async () => {
+  const mint = "So11111111111111111111111111111111111111112";
+  const lookup = (vibedResult, jupiterResult) =>
+    tokenMarket({
+      key: "pk_term_fixture",
+      send: async (url, options) => {
+        if (url === `https://vibed.cards/api/v1/terminal/tokens/${mint}`) {
+          assert.deepEqual(options.headers, {
+            "x-vibed-key": "pk_term_fixture",
+          });
+          return vibedResult;
+        }
+        assert.equal(url, `https://api.jup.ag/tokens/v2/search?query=${mint}`);
+        assert.equal(options.headers, undefined);
+        return jupiterResult;
+      },
+    })(mint);
+  const failure = () => new Response("private error", { status: 429 });
+  const jup = () =>
+    Response.json([{ id: mint, holderCount: 234, usdPrice: 2.5, fdv: 9000 }]);
+  const combined = await lookup(
+    Response.json({ mint, price: 2, mcap: 0, holders: [{}] }),
+    jup(),
+  );
+  assert.equal(combined.price, 2);
+  assert.equal(combined.marketCap, 0);
+  assert.equal(combined.holders, 234);
+  assert.equal(combined.source, "Vibed + Jupiter");
+  const partial = await lookup(
+    Response.json({ mint, price: 0.001, mcap: -1 }),
+    failure(),
+  );
+  assert.equal(partial.marketCap, null);
+  assert.equal(partial.holders, null);
+  const fallback = await lookup(failure(), jup());
+  assert.equal(fallback.source, "Jupiter");
+  assert.equal(fallback.price, 2.5);
+  assert.equal(fallback.marketCap, null);
+  await assert.rejects(lookup(failure(), failure()), {
+    status: 503,
+    message: "Market data unavailable. Try again shortly.",
+  });
+});
+
 test("GitHub proof and Telegram alert stay opt-in", async () => {
   assert.throws(() => vibed({ VIBED_API_KEY: "non-test" }));
   const mock = async (url) =>

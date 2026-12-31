@@ -1,6 +1,7 @@
 import express from "express";
 import { openStore } from "./storage.js";
 import { personalCards } from "./personal.js";
+import { tokenMarket } from "./market.js";
 import { createHash, randomUUID as uuid } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -48,6 +49,7 @@ export function createApp({
   verifyRepo = repository,
   alert = telegram,
   clock = Date.now,
+  market = tokenMarket({ clock }),
 } = {}) {
   const app = express();
   app.disable("x-powered-by");
@@ -253,6 +255,7 @@ export function createApp({
     if (write) {
       await limit("write:" + key, 60, 60000);
       if (req.path === "/card/issue") await limit("issue:" + key, 5, 3600000);
+      if (req.path.endsWith("/token")) await limit("token:" + key, 15, 60000);
       if (req.path === "/projects" || req.path.endsWith("/verify"))
         await limit("create:" + key, 10, 3600000);
     }
@@ -279,6 +282,34 @@ export function createApp({
     next();
   });
   app.get("/api/card", cards.read);
+  app.get("/api/projects/:id/token", async (req, res) => {
+    const p = await get(req.params.id);
+    check(p.verified && p.mint, "No token linked.", 404);
+    res.json(await market(p.mint));
+  });
+  app.post("/api/projects/:id/token", async (req, res) => {
+    const { id } = req.params;
+    const p = await get(id);
+    check(p.owner === req.user, "Only the maintainer can do this.", 403);
+    check(p.verified, "Verify the repository before linking a token.", 403);
+    const mint = req.body?.mint;
+    const token =
+      mint === null
+        ? null
+        : await market(typeof mint === "string" ? mint.trim() : mint);
+    await exclusive(id, async () => {
+      const current = await get(id);
+      check(
+        current.mint === p.mint,
+        "The token changed. Refresh the project.",
+        409,
+      );
+      if (token) current.mint = token.mint;
+      else delete current.mint;
+      await save(current);
+    });
+    res.json({ ok: true });
+  });
   app.post("/api/card/:op", cards.action);
   app.get("/api/state", async (req, res) => {
     res.json({

@@ -9,6 +9,8 @@ KeepAlive shows how much time a sponsorship buys for an open-source project. Mai
 
 Open **Urgent** to find projects with less than a week funded. Try a sponsorship on a sample project, or create a new project to test the issuer integration. **My card** lets you try a separate personal virtual card with the supplied test number. Sample projects are simulated. New projects and personal virtual cards use Vibed sandbox funds, not real money.
 
+Verified maintainers can open Vibed’s launchpad or link an existing Solana mint. The project page shows price, market cap and holders separately from the funds that pay the bills. Launches happen outside KeepAlive and use real funds. No token launch is needed to try the sandbox.
+
 ## 60-second walkthrough script
 
 | Time | Show | Say |
