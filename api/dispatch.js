@@ -1,4 +1,5 @@
 import { createApp } from "../server.js";
+import { sandboxSettings } from "../providers.js";
 
 let app;
 export default function handler(req, res) {
@@ -10,7 +11,7 @@ export default function handler(req, res) {
   url.searchParams.delete("route");
   res.setHeader("Cache-Control", "private, no-store");
   if (
-    !/^\/(?:api\/(?:state|webhook|health|projects(?:\/[\w-]+\/[a-z]+)?)|badge\/[\w-]+\.svg)$/.test(
+    !/^\/(?:api\/(?:state|health|card(?:\/[a-z]+)?|projects(?:\/[\w-]+\/[a-z]+)?)|badge\/[\w-]+\.svg)$/.test(
       path,
     )
   ) {
@@ -44,7 +45,7 @@ export default function handler(req, res) {
     res.statusCode = 503;
     return res.end('{"error":"Database not configured."}');
   }
-  app ??= createApp({ databaseUrl, secure: true });
+  app ??= createApp({ databaseUrl, secure: true, ...sandboxSettings() });
   req.url = path + url.search;
   return app(req, res);
 }

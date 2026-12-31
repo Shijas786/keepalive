@@ -8,14 +8,32 @@ export class Problem extends Error {
 export function requireThat(ok, message, status) {
   if (!ok) throw new Problem(message, status);
 }
+function setting(value) {
+  return value
+    ?.trim()
+    .replace(/^(["'])(.*)\1$/, "$2")
+    .trim();
+}
+export function sandboxSettings(env = process.env) {
+  const key = setting(env.VIBED_API_KEY);
+  const secret = setting(env.VIBED_WEBHOOK_SECRET);
+  if (!key && !secret) return { provider: null };
+  if (!/^vbd_test_\S+$/.test(key || ""))
+    return { provider: null, configuration: "test-key-required" };
+  if (!secret)
+    return { provider: null, configuration: "webhook-secret-required" };
+  return { provider: vibed(env) };
+}
 export function vibed(env = process.env, send = fetch) {
-  const key = env.VIBED_API_KEY;
+  const key = setting(env.VIBED_API_KEY);
+  const secret = setting(env.VIBED_WEBHOOK_SECRET);
   if (!key) return null;
-  if (!key.startsWith("vbd_test_") || !env.VIBED_WEBHOOK_SECRET)
+  if (!/^vbd_test_\S+$/.test(key) || !secret)
     throw Error(
       "Use a Vibed sandbox key and webhook secret. Live mode is disabled.",
     );
   async function call(path, body, id) {
+    if (body && !id) throw new Error("Missing operation key.");
     const response = await send("https://vibed.cards/api/v1" + path, {
       method: body ? "POST" : "GET",
       signal: AbortSignal.timeout(6500),
@@ -28,22 +46,59 @@ export function vibed(env = process.env, send = fetch) {
       },
       body: body && JSON.stringify(body),
     });
-    requireThat(
-      response.ok,
-      "Vibed sandbox unavailable. Check the test balance or retry shortly.",
-      502,
-    );
+    if (!response.ok) {
+      const code = (await response.json().catch(() => null))?.error?.code;
+      const messages = {
+        400: ["BAD_PHONE", "PHONE_REQUIRED", "CARDHOLDER_REJECTED"].includes(
+          code,
+        )
+          ? "Check the mobile number and country code. Vibed could not register it."
+          : "Vibed rejected this request. Check the details and amount.",
+        402: "Insufficient sandbox funds. Ask the operator to top up the Vibed API balance.",
+        409:
+          code === "CARD_NOT_ACTIVE"
+            ? "Your virtual card has not switched on yet. Wait a few minutes."
+            : "Your virtual card is not ready for this action yet.",
+        429: "Too many requests. Wait before trying again.",
+        503: "Vibed is busy. Please try again shortly.",
+      };
+      const message = messages[response.status];
+      const error = new Problem(
+        message || "Vibed sandbox unavailable. Try again shortly.",
+        message ? response.status : 502,
+      );
+      if (response.status === 503 || response.status === 429)
+        error.retryAfter = Number(response.headers.get("retry-after")) || 30;
+      throw error;
+    }
     const data = await response.json();
     requireThat(data.livemode === false, "Expected sandbox data.", 502);
+    if (response.status === 202) data.processing = true;
     return data;
   }
+  const cardPath = (id) => "/cards/" + encodeURIComponent(id);
   return {
+    issue: (user, phone) =>
+      call(
+        "/cards",
+        { type: "standard", phone, client_ref: user },
+        "issue-" + user,
+      ),
+    card: (id, reveal = false) =>
+      call(cardPath(id) + (reveal ? "?reveal=true" : "")),
+    transactions: (id) => call(cardPath(id) + "/transactions"),
+    codes: (id) => call(cardPath(id) + "/codes"),
+    topup: (id, cents, key) =>
+      call(cardPath(id) + "/topup", { amount: cents / 100 }, key),
+    freeze: (id, frozen, key) =>
+      call(cardPath(id) + (frozen ? "/freeze" : "/unfreeze"), {}, key),
+    wallet: (id, key) => call(cardPath(id) + "/wallet-code", {}, key),
     verify(body, signature) {
       return (
         Buffer.isBuffer(body) &&
         /^[a-f0-9]{64}$/i.test(signature || "") &&
         timingSafeEqual(
-          createHmac("sha256", env.VIBED_WEBHOOK_SECRET).update(body).digest(),
+          createHmac("sha256", secret).update(body).digest(),
           Buffer.from(signature, "hex"),
         )
       );

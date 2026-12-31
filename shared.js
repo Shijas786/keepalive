@@ -7,6 +7,17 @@ export const money = (cents) =>
     maximumFractionDigits: 2,
   });
 export const days = (balance, monthly) => Math.floor((balance * 30) / monthly);
+export const emergency = (project) => project.days < 7;
+export function runwayDate(remaining, today = new Date()) {
+  const end = new Date(today);
+  end.setDate(end.getDate() + remaining);
+  return Number.isFinite(end.getTime()) ? end : null;
+}
+export function coverage(amount, monthly) {
+  const count = days(amount, monthly);
+  if (!count) return "less than a day";
+  return count === 1 ? "1 day" : `${count.toLocaleString("en-US")} days`;
+}
 export const calcFees = (cents, issue) =>
   Math.round(cents * 0.038) + 10 + (issue ? 1005 : 0);
 export const repoPattern =

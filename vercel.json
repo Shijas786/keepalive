@@ -4,9 +4,24 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/card", "destination": "/index.html" },
+    { "source": "/api/card", "destination": "/api/dispatch?route=api/card" },
     {
-      "source": "/api/:path*",
-      "destination": "/api/dispatch?route=api/:path*"
+      "source": "/api/card/:op",
+      "destination": "/api/dispatch?route=api/card/:op"
+    },
+    { "source": "/api/state", "destination": "/api/dispatch?route=api/state" },
+    {
+      "source": "/api/health",
+      "destination": "/api/dispatch?route=api/health"
+    },
+    {
+      "source": "/api/projects",
+      "destination": "/api/dispatch?route=api/projects"
+    },
+    {
+      "source": "/api/projects/:id/:op",
+      "destination": "/api/dispatch?route=api/projects/:id/:op"
     },
     {
       "source": "/badge/:id.svg",

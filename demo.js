@@ -158,6 +158,29 @@ function update(state, path, b) {
   return { ok: true };
 }
 
+// Run the same checkout and charge operations without touching storage or shared projects.
+export function guidedDemo() {
+  const project = samples().find((p) => p.id === "pulse");
+  project.mine = true;
+  const state = { projects: [project] };
+  const run = (op, body) => update(state, `projects/${project.id}/${op}`, body);
+  const start = project.receipts.length;
+  const view = () => ({
+    ...update(state, "state").projects[0],
+    receipts: project.receipts.slice(0, project.receipts.length - start),
+  });
+  const initial = view();
+  const quote = run("quote", { amount: 1000, purpose: "Hosting" });
+  run("pay", { id: quote.id });
+  const funded = view();
+  run("purchase", {
+    amount: 500,
+    merchant: "Railway",
+    requestId: crypto.randomUUID(),
+  });
+  return [initial, funded, view()];
+}
+
 export function browserApi(path, body, storage = localStorage) {
   const action = () => {
     const raw = storage.getItem(key);

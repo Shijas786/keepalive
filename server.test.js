@@ -3,8 +3,43 @@ import assert from "node:assert/strict";
 import { createHmac, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createApp } from "./server.js";
-import { vibed, repository, telegram } from "./providers.js";
-import { calcFees } from "./shared.js";
+import { webhookEndpoint } from "./api/webhook.js";
+import { vibed, repository, telegram, sandboxSettings } from "./providers.js";
+import { calcFees, days, coverage, emergency, runwayDate } from "./shared.js";
+import { guidedDemo } from "./demo.js";
+
+test("runway forecasts use calendar days and exclude checkout fees from coverage", () => {
+  const start = new Date(2026, 11, 31);
+  assert.deepEqual(runwayDate(4, start), new Date(2027, 0, 4));
+  assert.deepEqual(runwayDate(1, new Date(2028, 1, 28)), new Date(2028, 1, 29));
+  assert.deepEqual(runwayDate(0, start), new Date(2026, 11, 31));
+  assert.equal(runwayDate(100000001, start), null);
+  assert.equal(coverage(1000, 3600), "8 days");
+  assert.equal(coverage(500, 15000), "1 day");
+  assert.equal(coverage(500, 20000), "less than a day");
+  assert.equal(emergency({ days: days(699, 3000) }), true);
+  assert.equal(emergency({ days: 7 }), false);
+});
+
+test("guided sponsorship is repeatable and isolated from the project ledger", () => {
+  const steps = guidedDemo();
+  assert.deepEqual(
+    steps.map((p) => [p.balance, p.days, p.receipts.length, emergency(p)]),
+    [
+      [400, 4, 0, true],
+      [1400, 14, 1, false],
+      [900, 9, 2, false],
+    ],
+  );
+  assert.deepEqual(
+    steps[2].receipts.map((r) => [r.label, r.amount]),
+    [
+      ["Railway", -500],
+      ["Hosting", 1000],
+    ],
+  );
+  assert.equal(guidedDemo()[0].balance, 400);
+});
 
 const project = {
   name: "Example",
@@ -44,6 +79,35 @@ async function fixture(t, options = {}) {
     (await c("state")).projects.find((p) => p.id === id);
   return { base, owner, guest, view, prefix, id };
 }
+test("bad production settings keep the demo online without sending non-test keys", async (t) => {
+  const invalid = sandboxSettings({
+    VIBED_API_KEY: "not-a-test-key",
+    VIBED_WEBHOOK_SECRET: "example",
+  });
+  const { owner } = await fixture(t, invalid);
+  assert.equal((await owner("state")).sandbox, false);
+  assert.deepEqual(await owner("health"), {
+    status: "ok",
+    storage: "sqlite",
+    payments: "simulated",
+    configuration: "test-key-required",
+  });
+  assert.equal(
+    sandboxSettings({ VIBED_API_KEY: "vbd_test_example" }).configuration,
+    "webhook-secret-required",
+  );
+  const { provider } = sandboxSettings({
+    VIBED_API_KEY: ' "vbd_test_example" ',
+    VIBED_WEBHOOK_SECRET: " example\n",
+  });
+  const body = Buffer.from("{}");
+  assert.ok(
+    provider.verify(
+      body,
+      createHmac("sha256", "example").update(body).digest("hex"),
+    ),
+  );
+});
 test("ownership, funds, badge, costs, privacy, double clicks, and alert rearming", async (t) => {
   let alerts = 0;
   const { guest, owner, prefix, id, view, base } = await fixture(t, {
@@ -88,6 +152,50 @@ test("ownership, funds, badge, costs, privacy, double clicks, and alert rearming
   assert.equal((await view(guest)).saved, true);
   assert.equal((await view()).saved, false);
   assert.equal(calcFees(5000, true), 1205);
+});
+test("Vercel webhook authenticates the exact HTTP bytes before reading JSON", async (t) => {
+  const provider = vibed({
+    VIBED_API_KEY: "vbd_test_example",
+    VIBED_WEBHOOK_SECRET: "fixture",
+  });
+  const app = createApp({ file: ":memory:", provider });
+  t.after(() => app.locals.close());
+  const endpoint = webhookEndpoint(() => app);
+  const url = "https://example.org/api/webhook";
+  const raw =
+    '{\n "id": "test-1", "type": "test.ping", "data":{"label":"é"}\n}\n';
+  const sign = (body) =>
+    createHmac("sha256", "fixture").update(body).digest("hex");
+  const send = (body, signature, type = "application/json") =>
+    endpoint.fetch(
+      new Request(url, {
+        method: "POST",
+        headers: {
+          "content-type": type,
+          ...(signature && { "X-Vibed-Signature": signature }),
+        },
+        body,
+      }),
+    );
+  const signature = sign(raw);
+  assert.equal((await send(raw, signature)).status, 204);
+  assert.equal((await send(raw, signature, "text/plain")).status, 204);
+  assert.equal(
+    (await send(JSON.stringify(JSON.parse(raw)), signature)).status,
+    401,
+  );
+  assert.equal((await send(raw)).status, 401);
+  assert.equal((await send(raw, "0".repeat(64))).status, 401);
+  assert.equal((await send("{", signature)).status, 401);
+  assert.equal((await send("{", sign("{"))).status, 400);
+  const live = JSON.stringify({
+    id: "evt",
+    type: "payment.completed",
+    livemode: true,
+  });
+  assert.equal((await send(live, sign(live))).status, 400);
+  assert.equal((await send("a".repeat(102401), signature)).status, 413);
+  assert.equal((await endpoint.fetch(new Request(url))).status, 405);
 });
 test("sandbox: reconcile payment and charge webhook replays without exposing card identifiers", async (t) => {
   let charges = [],
@@ -150,6 +258,14 @@ test("sandbox: reconcile payment and charge webhook replays without exposing car
   };
   assert.equal(await webhook(paid, false), 401);
   state = "completed";
+  const ping = { ...paid, type: "test.ping", livemode: undefined };
+  assert.equal(await webhook(ping, false), 401);
+  assert.equal(await webhook(ping), 204);
+  assert.equal(await webhook(ping), 204);
+  assert.equal(await webhook({ ...ping, id: undefined }), 400);
+  assert.equal(await webhook({ ...paid, livemode: undefined }), 400);
+  assert.equal(await webhook({ ...paid, livemode: true }), 400);
+  assert.equal((await view()).balance, 0);
   assert.equal(await webhook(paid), 204);
   assert.equal(await webhook(paid), 204);
   assert.equal((await view()).balance, 2000);
@@ -168,6 +284,9 @@ test("sandbox: reconcile payment and charge webhook replays without exposing car
     },
     { id: 3, description: "X", amount_usd: -5, status: "declined" },
   ];
+  assert.equal(await webhook({ ...tx, livemode: undefined }), 400);
+  assert.equal(await webhook({ ...tx, livemode: true }), 400);
+  assert.equal((await view()).balance, 2000);
   await webhook(tx);
   await webhook(tx);
   await owner(prefix + "sync", {});
@@ -314,4 +433,253 @@ test("isolated demo persists reloads and prevents duplicate payments and purchas
   await assert.rejects(async () =>
     op("purchase", { ...expense, amount: 2000, requestId: randomUUID() }),
   );
+});
+test("standard card: private issuance, webhook updates, top-ups and wallet handoff", async (t) => {
+  const phone = "+14155550123",
+    card = { id: "pp_private", status: "processing", type: "standard" };
+  const posts = [],
+    history = [];
+  let manual = false,
+    hosted = false;
+  const provider = vibed(
+    { VIBED_API_KEY: "vbd_test_fixture", VIBED_WEBHOOK_SECRET: "fixture" },
+    async (url, opts) => {
+      assert.equal(opts.headers.Authorization, "Bearer vbd_test_fixture");
+      assert.equal(opts.redirect, "error");
+      const path = url.slice("https://vibed.cards/api/v1/cards".length);
+      const ok = (data, status = 200) =>
+        Response.json({ ...data, livemode: false }, { status });
+      if (opts.method === "POST") {
+        const key = opts.headers["Idempotency-Key"];
+        assert.ok(key);
+        assert.ok(!posts.some((x) => x.key === key));
+        const body = JSON.parse(opts.body);
+        posts.push({ key, body, path });
+        if (!path) {
+          card.client_ref = body.client_ref;
+          return ok(
+            {
+              card_id: card.id,
+              first_topup_min_usd: 12,
+              processing: true,
+              balance_usd: 982,
+            },
+            202,
+          );
+        }
+        if (path === "/pp_private/topup")
+          return ok(
+            {
+              status: "processing",
+              amount_usd: body.amount,
+              card_id: card.id,
+              balance_usd: 964,
+            },
+            202,
+          );
+        if (path === "/pp_private/wallet-code")
+          return ok(
+            manual
+              ? { status: "manual" }
+              : {
+                  status: "link",
+                  wallet_link: "https://example.invalid/" + posts.length,
+                },
+          );
+        if (["/pp_private/freeze", "/pp_private/unfreeze"].includes(path)) {
+          card.status = path.endsWith("/freeze") ? "frozen" : "active";
+          return ok({ status: card.status });
+        }
+      } else {
+        if (path === "/pp_private") return ok(card);
+        if (path === "/pp_private/transactions") return ok({ data: history });
+        if (path === "/pp_private/codes")
+          return ok({ codes: [{ kind: "payment_3ds", code: "fixture-code" }] });
+        if (path === "/pp_private?reveal=true")
+          return ok({
+            ...card,
+            ...(hosted
+              ? { details_url: "https://example.invalid/single-use" }
+              : {
+                  number: "fixture-number",
+                  cvv: "fixture-cvv",
+                  expiry: "12/30",
+                }),
+          });
+      }
+      throw Error("Unexpected provider call");
+    },
+  );
+  const { base, owner, guest } = await fixture(t, { provider });
+  const event = async (type, id, data = {}, valid = true) => {
+    const body = JSON.stringify({
+      type,
+      id,
+      livemode: false,
+      created_at: new Date().toISOString(),
+      data: { card_id: card.id, ...data },
+    });
+    const signature = createHmac("sha256", "fixture")
+      .update(body)
+      .digest("hex");
+    const r = await fetch(base + "/api/webhook", {
+      method: "POST",
+      headers: { "X-Vibed-Signature": valid ? signature : "invalid" },
+      body,
+    });
+    assert.equal(r.status, valid ? 204 : 401);
+  };
+  const view = async () => (await owner("card")).card;
+  const revision = async () => (await owner("state?card=1")).cardRevision;
+  assert.equal(await view(), null);
+  await owner("card/issue", { phone: "bad" }, 400);
+  const issue = () => owner("card/issue", { phone, client_ref: "forged" }, 202);
+  await Promise.all([issue(), issue()]);
+  assert.equal(posts.length, 1);
+  assert.match(card.client_ref, /^[0-9a-f]{64}$/);
+  assert.deepEqual(posts[0].body, {
+    phone,
+    type: "standard",
+    client_ref: card.client_ref,
+  });
+  assert.equal((await view()).status, "processing");
+  await owner("card/topup", {}, 409);
+  await event("card.issued", "issued");
+  card.status = "active";
+  const first = await view();
+  assert.equal(first.minimum, 1200);
+  assert.equal(first.balance, null);
+  const load = { amount: 1200, loadKey: first.loadKey };
+  await owner("card/topup", { ...load, amount: 1199 }, 400);
+  await owner("card/topup", load, 202);
+  assert.deepEqual(posts.at(-1).body, { amount: 12 });
+  await owner("card/topup", load, 409);
+  assert.equal(posts.length, 2);
+  card.activation_pending = true;
+  await event("topup.completed", "load", {}, false);
+  assert.equal((await view()).pending, 1200);
+  await event("topup.completed", "load", { amount_usd: 12 });
+  const switching = await view();
+  assert.equal(switching.activationPending, true);
+  assert.equal(switching.minimum, 900);
+  assert.equal(switching.pending, undefined);
+  await owner("card/wallet", {}, 409);
+  await owner("card/details", {}, 409);
+  Object.assign(card, {
+    last4: "4242",
+    balance_usd: 12,
+    activation_pending: false,
+  });
+  history.push({
+    description: "Private merchant",
+    amount_usd: -2.25,
+    status: "success",
+  });
+  const rev = await revision();
+  await event("card.transaction", "txn");
+  assert.notEqual(await revision(), rev);
+  assert.equal((await guest("state?card=1")).cardRevision, undefined);
+  const active = await view();
+  assert.equal(active.transactions[0].amount, -225);
+  assert.equal(active.last4, "4242");
+  assert.equal(active.balance, 1200);
+  assert.equal(active.activationPending, false);
+  await owner("card/topup", load, 409);
+  await owner("card/topup", { amount: 899, loadKey: active.loadKey }, 400);
+  await owner("card/topup", { amount: 900, loadKey: active.loadKey }, 202);
+  await event("topup.completed", "load", { amount_usd: 12 });
+  card.balance_usd = 21;
+  history.push({
+    description: "Refund",
+    amount_usd: 9,
+    status: "success",
+    date: new Date().toISOString(),
+  });
+  assert.equal((await view()).pending, 900);
+  await event("topup.failed", "retry", { amount_usd: 9 });
+  assert.equal((await view()).lastLoad, "failed");
+  assert.equal((await guest("card")).card, null);
+  for (const op of ["details", "wallet", "codes", "freeze", "topup"])
+    await guest("card/" + op, { card_id: card.id }, 404);
+  await event("card.otp", "otp", { code: "fixture-code" });
+  await event("card.otp", "otp", { code: "fixture-code" });
+  assert.equal((await view()).codesVersion, 1);
+  assert.equal((await owner("card/codes", {})).codes[0].kind, "payment_3ds");
+  assert.equal((await owner("card/details", {})).number, "fixture-number");
+  hosted = true;
+  assert.ok((await owner("card/details", {})).url);
+  const wallet = () => owner("card/wallet", {});
+  assert.notEqual((await wallet()).url, (await wallet()).url);
+  manual = true;
+  assert.deepEqual(await wallet(), { manual: true });
+  await owner("card/freeze", {});
+  assert.equal((await view()).frozen, true);
+  await owner("card/unfreeze", {});
+  assert.equal((await view()).frozen, false);
+  assert.doesNotMatch(
+    JSON.stringify([await view(), await owner("state"), await guest("state")]),
+    /fixture-|example\.invalid|pp_private|14155550123/,
+  );
+  assert.doesNotMatch(
+    JSON.stringify(await owner("state")),
+    /Private merchant|4242/,
+  );
+  await event("card.failed", "cancelled");
+  assert.equal((await view()).status, "failed");
+  await owner("card/details", {}, 409);
+});
+
+test("personal card: successful first load without webhook, double-click and immediate subsequent top-up", async (t) => {
+  const card = { id: "standard", status: "active" };
+  let loads = 0;
+  const provider = {
+    issue: async () => ({ card }),
+    card: async () => card,
+    transactions: async () => ({ data: [] }),
+    topup: async () => ({ status: ++loads === 1 ? "processing" : "completed" }),
+  };
+  const { owner } = await fixture(t, { provider });
+  const view = async () => (await owner("card")).card;
+  await owner("card/issue", { phone: "+14155550123" });
+  const { loadKey, minimum } = await view();
+  assert.equal(minimum, 1000);
+  await owner("card/topup", { amount: 999, loadKey }, 400);
+  await owner("card/topup", { amount: 1000, loadKey }, 202);
+  Object.assign(card, { activation_pending: true, balance_usd: 10 });
+  assert.equal((await view()).balance, null);
+  Object.assign(card, { activation_pending: false, last4: "1234" });
+  const second = await view();
+  assert.equal(second.loaded, true);
+  assert.equal(second.minimum, 900);
+  const again = { amount: 900, loadKey: second.loadKey };
+  await owner("card/topup", again);
+  await owner("card/topup", again, 409);
+  assert.equal(loads, 2);
+});
+
+test("Vibed sandbox failures: sanitized API balance, switching, busy and non-test responses", async (t) => {
+  let status, code;
+  const provider = vibed(
+    { VIBED_API_KEY: "vbd_test_fixture", VIBED_WEBHOOK_SECRET: "fixture" },
+    async () =>
+      Response.json(
+        { livemode: true, error: { code, message: "private" } },
+        { status, headers: { "Retry-After": "46" } },
+      ),
+  );
+  const { owner } = await fixture(t, { provider });
+  const issue = (expected) =>
+    owner("card/issue", { phone: "+14155550123" }, expected);
+  status = 402;
+  assert.match((await issue(402)).error, /top up the Vibed API balance/);
+  status = 409;
+  code = "CARD_NOT_ACTIVE";
+  assert.match((await issue(409)).error, /not switched on/);
+  status = 503;
+  await assert.rejects(
+    provider.card("fixture"),
+    (e) => e.retryAfter === 46 && !e.message.includes("private"),
+  );
+  status = 201;
+  await issue(502);
 });

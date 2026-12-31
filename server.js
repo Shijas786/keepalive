@@ -1,5 +1,6 @@
 import express from "express";
 import { openStore } from "./storage.js";
+import { personalCards } from "./personal.js";
 import { createHash, randomUUID as uuid } from "node:crypto";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -43,6 +44,7 @@ export function createApp({
   pool,
   secure = process.env.SECURE_COOKIE === "1",
   provider = vibed(),
+  configuration,
   verifyRepo = repository,
   alert = telegram,
   clock = Date.now,
@@ -51,6 +53,7 @@ export function createApp({
   app.disable("x-powered-by");
   const {
     init,
+    one,
     run,
     exists,
     save,
@@ -66,6 +69,7 @@ export function createApp({
     exclusive,
     close,
   } = openStore({ file, databaseUrl, pool, clock });
+  const cards = personalCards({ one, run, exclusive, provider, clock });
   app.locals.close = close;
   app.use(async (req, res, next) => {
     res.set({
@@ -84,6 +88,7 @@ export function createApp({
       status: "ok",
       storage: databaseUrl || pool ? "postgres" : "sqlite",
       payments: provider ? "sandbox" : "simulated",
+      configuration,
     }),
   );
   async function notify(p) {
@@ -163,42 +168,52 @@ export function createApp({
     }
     await notify(p);
   }
-  app.post(
-    "/api/webhook",
-    express.raw({ type: "application/json" }),
-    async (req, res) => {
-      check(
-        provider?.verify(req.body, req.get("X-Vibed-Signature")),
-        "Invalid webhook.",
-        401,
-      );
-      const event = JSON.parse(req.body);
-      check(
-        event.livemode === false && typeof event.id === "string",
-        "Only sandbox events are accepted.",
-      );
-      if (await exists("SELECT 1 FROM events WHERE id=?", event.id))
-        return res.sendStatus(204);
-      if (event.type === "payment.completed") {
-        const id = event.data?.payment?.id;
-        const row = await providerOrder(id || "");
-        if (row) {
-          const o = JSON.parse(row.data);
-          await exclusive(o.project, async () =>
-            finish(await get(o.project), await order(o.id)),
-          );
-        }
-      }
-      if (event.type === "card.transaction" && event.data?.card_id) {
-        const p = (await projects()).find(
-          (p) => p.sandbox && p.card === event.data.card_id,
-        );
-        if (p) await exclusive(p.id, async () => sync(await get(p.id)));
-      }
+  app.locals.receiveWebhook = async (raw, signature) => {
+    check(provider, "Sandbox not configured.", 503);
+    check(Buffer.isBuffer(raw) && raw.length, "Raw webhook body required.");
+    check(provider.verify(raw, signature), "Invalid webhook.", 401);
+    let event;
+    try {
+      event = JSON.parse(raw);
+    } catch {
+      throw new Problem("Invalid webhook JSON.");
+    }
+    check(typeof event?.id === "string" && event.id, "Missing event ID.");
+    await init();
+    // Dashboard pings may omit livemode. Keep their IDs separate from financial events.
+    if (event.type === "test.ping") {
       await run(
         "INSERT INTO events VALUES(?) ON CONFLICT DO NOTHING",
-        event.id,
+        "ping:" + event.id,
       );
+      return;
+    }
+    check(event.livemode === false, "Only sandbox events are accepted.");
+    if (await exists("SELECT 1 FROM events WHERE id=?", event.id)) return;
+    if (await cards.event(event)) return;
+    if (event.type === "payment.completed") {
+      const id = event.data?.payment?.id;
+      const row = await providerOrder(id || "");
+      if (row) {
+        const o = JSON.parse(row.data);
+        await exclusive(o.project, async () =>
+          finish(await get(o.project), await order(o.id)),
+        );
+      }
+    }
+    if (event.type === "card.transaction" && event.data?.card_id) {
+      const p = (await projects()).find(
+        (p) => p.sandbox && p.card === event.data.card_id,
+      );
+      if (p) await exclusive(p.id, async () => sync(await get(p.id)));
+    }
+    await run("INSERT INTO events VALUES(?) ON CONFLICT DO NOTHING", event.id);
+  };
+  app.post(
+    "/api/webhook",
+    express.raw({ type: () => true, inflate: false }),
+    async (req, res) => {
+      await app.locals.receiveWebhook(req.body, req.get("X-Vibed-Signature"));
       res.sendStatus(204);
     },
   );
@@ -237,6 +252,7 @@ export function createApp({
       .digest("hex");
     if (write) {
       await limit("write:" + key, 60, 60000);
+      if (req.path === "/card/issue") await limit("issue:" + key, 5, 3600000);
       if (req.path === "/projects" || req.path.endsWith("/verify"))
         await limit("create:" + key, 10, 3600000);
     }
@@ -262,9 +278,15 @@ export function createApp({
     req.user = id;
     next();
   });
+  app.get("/api/card", cards.read);
+  app.post("/api/card/:op", cards.action);
   app.get("/api/state", async (req, res) => {
     res.json({
       projects: await directory(req.user, req.query.project),
+      cardRevision:
+        provider && req.query.card === "1"
+          ? await cards.revision(req)
+          : undefined,
       sandbox: !!provider,
       shared: !!(databaseUrl || pool),
     });
@@ -462,6 +484,7 @@ export function createApp({
     res.status(404).json({ error: "Route not found." }),
   );
   app.use((err, req, res, next) => {
+    if (err.retryAfter) res.set("Retry-After", String(err.retryAfter));
     const bodyError =
       err.type === "entity.parse.failed" || err.type === "entity.too.large";
     res
@@ -478,6 +501,7 @@ export function createApp({
       });
   });
   app.use(express.static(resolve("dist")));
+  app.get("/card", (req, res) => res.sendFile(resolve("dist/index.html")));
   app.get("/project/:id", (req, res) =>
     res.sendFile(resolve("dist/index.html")),
   );

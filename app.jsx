@@ -27,11 +27,16 @@ import {
   Triangle,
   Coins,
   CircleHelp,
+  CirclePlay,
+  CalendarDays,
+  Compass,
+  CreditCard,
   BadgeCheck,
   Timer,
   Wallet,
 } from "lucide-react";
 const Island = React.lazy(() => import("./Island.jsx"));
+const PersonalCard = React.lazy(() => import("./PersonalCard.jsx"));
 function Scene({ level }) {
   return (
     <React.Suspense fallback={null}>
@@ -39,7 +44,17 @@ function Scene({ level }) {
     </React.Suspense>
   );
 }
-import { kinds, categories, money, days, calcFees } from "./shared.js";
+import {
+  kinds,
+  categories,
+  money,
+  days,
+  calcFees,
+  emergency,
+  coverage,
+  runwayDate,
+} from "./shared.js";
+import { guidedDemo, browserApi as simulate } from "./demo.js";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/geist-mono";
 import "./style.css";
@@ -47,9 +62,10 @@ import "./style.css";
 const spend = (n) => Math.round(Number(n) * 100);
 const total = (costs) => costs.reduce((n, c) => n + c, 0);
 const nav = [
-  ["/", "Explore"],
-  ["/my-projects", "My projects"],
-  ["/activity", "Activity"],
+  ["/", "Explore", Compass],
+  ["/my-projects", "My projects", Layers3],
+  ["/activity", "Activity", Activity],
+  ["/card", "My card", CreditCard],
 ];
 const date = (t) =>
   new Date(t).toLocaleDateString("en-US", {
@@ -72,7 +88,14 @@ let browserApi;
 async function api(path, body) {
   if (browserApi) return browserApi(path, body);
   const project = location.pathname.match(/^\/project\/([\w-]+)$/)?.[1];
-  const query = path === "state" && project ? "?project=" + project : "";
+  const query =
+    path !== "state"
+      ? ""
+      : project
+        ? "?project=" + project
+        : location.pathname === "/card"
+          ? "?card=1"
+          : "";
   let data, r;
   try {
     r = await fetch("/api/" + path + query, {
@@ -89,9 +112,14 @@ async function api(path, body) {
   } catch {
     throw Error("Could not reach KeepAlive. Check your connection and retry.");
   }
-  if (!r.ok) throw Error(data.error || "Could not complete this request.");
+  if (!r.ok) {
+    const error = Error(data.error || "Could not complete this request.");
+    error.status = r.status;
+    error.retryAfter = Number(r.headers.get("retry-after"));
+    throw error;
+  }
   if (path === "state" && data.browser) {
-    browserApi = (await import("./demo.js")).browserApi;
+    browserApi = simulate;
     return browserApi(path);
   }
   return data;
@@ -175,6 +203,11 @@ function Mark({ p, act }) {
     </button>
   );
 }
+function forecast(count) {
+  if (count <= 0) return "No full days funded";
+  const end = runwayDate(count);
+  return end ? "Est. depletion · " + date(end) : "Beyond calendar range";
+}
 function Meter({ p }) {
   const n = Math.max(0, Math.min(100, (p.days / 60) * 100));
   return (
@@ -195,6 +228,18 @@ function Meter({ p }) {
       <div className="track" title="Estimated runway · 60-day scale">
         <div style={{ width: n + "%" }} />
       </div>
+      <div className="spread horizon">
+        <span className="line">
+          <CalendarDays size={14} />
+          {forecast(p.days)}
+        </span>
+        {emergency(p) && (
+          <span className="line urgent">
+            <Flame size={14} />
+            Urgent
+          </span>
+        )}
+      </div>
     </div>
   );
 }
@@ -206,13 +251,15 @@ function Header({ go, path, open, data }) {
           <Logo />
           KeepAlive
         </button>
-        <nav>
-          {nav.map(([link, title]) => (
+        <nav aria-label="Main">
+          {nav.map(([link, title, Icon]) => (
             <button
               className={path === link ? "current" : ""}
+              aria-current={path === link ? "page" : undefined}
               key={title}
               onClick={() => go(link)}
             >
+              <Icon size={20} aria-hidden="true" />
               {title}
             </button>
           ))}
@@ -235,7 +282,7 @@ function Header({ go, path, open, data }) {
     </header>
   );
 }
-function Hero({ projects, browser }) {
+function Hero({ projects, browser, open }) {
   const stats = [
     [Box, projects.length, "Projects"],
     [Users, total(projects.map((p) => p.backers)), "Sponsors"],
@@ -274,6 +321,9 @@ function Hero({ projects, browser }) {
             </>
           )}
         </p>
+        <button className="btn primary try-demo" onClick={() => open("tour")}>
+          <CirclePlay size={18} /> Try guided demo
+        </button>
         <div className="stats">
           {stats.map(([Icon, n, label]) => (
             <div key={label}>
@@ -315,6 +365,7 @@ function Card({ p, go, open, act }) {
   );
 }
 function Directory({ projects, go, open, act, my, browser }) {
+  const urgentCount = projects.filter(emergency).length;
   const [filter, setFilter] = useState(my ? "Managed" : "All projects"),
     [sort, setSort] = useState("Featured"),
     [term, setTerm] = useState("");
@@ -322,6 +373,7 @@ function Directory({ projects, go, open, act, my, browser }) {
     (p) =>
       (filter === "All projects" ||
         filter === p.kind ||
+        (filter === "Urgent" && emergency(p)) ||
         (filter === "Needs funding" && p.days < 10) ||
         (filter === "Managed" && p.mine) ||
         (filter === "Saved" && p.saved) ||
@@ -331,12 +383,16 @@ function Directory({ projects, go, open, act, my, browser }) {
         .toLowerCase()
         .includes(term.toLowerCase()),
   );
-  if (sort === "Shortest runway") list.sort((a, b) => a.days - b.days);
+  if (
+    sort === "Shortest runway" ||
+    (filter === "Urgent" && sort === "Featured")
+  )
+    list.sort((a, b) => a.days - b.days);
   if (sort === "Most funded") list.sort((a, b) => b.funded - a.funded);
   if (sort === "Most sponsors") list.sort((a, b) => b.backers - a.backers);
   return (
     <>
-      {!my && <Hero projects={projects} browser={browser} />}
+      {!my && <Hero projects={projects} browser={browser} open={open} />}
       <div className="spread section-title">
         <h2>
           {my ? "My projects" : "Explore projects"}{" "}
@@ -376,19 +432,31 @@ function Directory({ projects, go, open, act, my, browser }) {
       <div className="filters">
         {(my
           ? ["Managed", "Sponsored", "Saved"]
-          : ["All projects", "Needs funding", ...kinds, "Saved"]
+          : ["All projects", "Urgent", "Needs funding", ...kinds, "Saved"]
         ).map((k) => (
           <button
             key={k}
             onClick={() => setFilter(k)}
             aria-pressed={k === filter}
           >
-            {k === "Needs funding" && <Flame className="urgent" size={15} />}
+            {k === "Urgent" && <Flame className="urgent" size={15} />}
             {k === "Saved" && <Bookmark size={14} />}
             {k}
+            {k === "Urgent" && ` · ${urgentCount}`}
           </button>
         ))}
       </div>
+      {!my && (
+        <p className="fine directory-hint">
+          {filter === "Urgent"
+            ? "Less than 7 days funded. "
+            : filter === "Needs funding"
+              ? "Less than 10 days funded. "
+              : ""}
+          Estimates use current balances and monthly costs. Includes
+          illustrative projects and test funding.
+        </p>
+      )}
       {list.length ? (
         <div className="cards">
           {list.map((p) => (
@@ -510,6 +578,13 @@ function Detail({ p, go, open, act }) {
             </span>
             <h2>{money(p.balance)}</h2>
             <Meter p={p} />
+            {emergency(p) && (
+              <p className="urgent-note">
+                Less than a week funded.{" "}
+                {money(Math.ceil((p.monthly * 7) / 30) - p.balance)} short of 7
+                full days.
+              </p>
+            )}
             <div className="spread">
               <span>Monthly costs</span>
               <b>{money(p.monthly)}</b>
@@ -791,6 +866,66 @@ function Budget({ p, submit, busy, provider, browser, shared }) {
     </form>
   );
 }
+function GuidedDemo({ close }) {
+  const [steps] = useState(guidedDemo);
+  const [step, setStep] = useState(0);
+  const p = steps[step];
+  const titles = [
+    "A project needs help",
+    "Your sponsorship landed",
+    "Follow the receipts",
+  ];
+  const instructions = [
+    "Pulseboard budgets $30 a month for hosting and storage. Try adding $10 to its virtual card.",
+    "Your $10 covers 10 more days. Now see what happens when the maintainer pays a hosting bill.",
+    "The $5 Railway bill reduced runway by 5 days. The public ledger and README badge reflect the new balance.",
+  ];
+  return (
+    <>
+      <div className="overline">Guided demo · {step + 1} / 3</div>
+      <div aria-live="polite">
+        <h2>{titles[step]}</h2>
+        <p>{instructions[step]}</p>
+        <section className="tour-card">
+          <div className="mini">
+            <Scene level={p.days} />
+          </div>
+          <span>Pulseboard · Virtual card</span>
+          <b>{money(p.balance)}</b>
+          <Meter p={p} />
+        </section>
+        {p.receipts.map((r) => (
+          <div className="spread tour-row" key={r.kind}>
+            <span className="line">
+              {r.mine ? <Heart size={15} /> : <ReceiptText size={15} />}
+              {r.mine ? "Your sponsorship" : r.label + " · Hosting"}
+            </span>
+            <b className={r.mine ? "lime" : ""}>
+              {r.mine ? "+" : "−"}
+              {money(Math.abs(r.amount))}
+            </b>
+          </div>
+        ))}
+        {step === 2 && (
+          <div className="spread tour-row">
+            <span>README preview</span>
+            <span className="tour-badge">KeepAlive · {p.days}d funded</span>
+          </div>
+        )}
+      </div>
+      <button
+        className="btn primary full"
+        onClick={step === 2 ? close : () => setStep(step + 1)}
+      >
+        {["Sponsor $10", "Simulate $5 charge", "Explore projects"][step]}{" "}
+        <ArrowRight size={16} />
+      </button>
+      <p className="fine">
+        Simulation only. No real funds, account or saved changes.
+      </p>
+    </>
+  );
+}
 function Sponsor({ p, act, go, close, busy }) {
   const [amount, set] = useState(
       p.checkout ? String(p.checkout.amount / 100) : "25",
@@ -801,6 +936,9 @@ function Sponsor({ p, act, go, close, busy }) {
   const value = spend(amount);
   const valid = Number.isSafeInteger(value) && value >= 500 && value <= 100000;
   const estimate = valid ? calcFees(value, !p.issued) : 0;
+  const after = valid
+    ? days(Math.max(0, p.balance + value), p.monthly)
+    : p.days;
   const [start] = useState(p.days);
   if (phase === "completed")
     return (
@@ -818,7 +956,11 @@ function Sponsor({ p, act, go, close, busy }) {
           <ArrowRight />
           <b>{p.days}d</b>
         </div>
-        <small>Estimated runway · No real money moved</small>
+        <p>
+          Your {money(value)} covers {coverage(value, p.monthly)} at the current
+          budget.
+        </p>
+        <small>{forecast(p.days)} · No real money moved</small>
         <button
           className="btn primary full"
           onClick={() => go("/project/" + p.id)}
@@ -848,10 +990,7 @@ function Sponsor({ p, act, go, close, busy }) {
         {p.sandbox ? "Vibed sandbox" : "Demo checkout"} · Solana
       </div>
       <h2>Sponsor {p.name}</h2>
-      <p>
-        No real money moves. Test how a USDC contribution extends this project’s
-        runway.
-      </p>
+      <p>No real money moves. Only the load goes to the project.</p>
       <label>
         Amount to load (USDC)
         <input
@@ -899,12 +1038,18 @@ function Sponsor({ p, act, go, close, busy }) {
       </p>
       {valid && (
         <div className="breakdown">
+          <p className="impact" aria-live="polite">
+            Your {money(value)} covers{" "}
+            <strong>{coverage(value, p.monthly)}</strong> at {money(p.monthly)}
+            /month.
+          </p>
           <div className="spread">
             Estimated runway
             <b className="lime">
-              {p.days} → {days(p.balance + value, p.monthly)} days
+              {p.days} → {after} days
             </b>
           </div>
+          <div className="spread">{forecast(after)}</div>
           <div className="spread">
             Virtual card load<b>{money(value)}</b>
           </div>
@@ -1003,7 +1148,7 @@ function Purchase({ p, act, close, busy }) {
     </form>
   );
 }
-function Modal({ children, close, busy }) {
+function Modal({ children, close, busy, label = "Project actions" }) {
   const ref = useRef();
   useEffect(() => {
     ref.current.showModal();
@@ -1011,7 +1156,7 @@ function Modal({ children, close, busy }) {
   return (
     <dialog
       ref={ref}
-      aria-label="Project actions"
+      aria-label={label}
       onCancel={(e) => {
         e.preventDefault();
         if (!busy) close();
@@ -1037,7 +1182,12 @@ function Modal({ children, close, busy }) {
 
 function App() {
   const [path, setPath] = useState(location.pathname),
-    [panel, setPanel] = useState(null),
+    [panel, setPanel] = useState(() =>
+      location.pathname === "/" &&
+      new URLSearchParams(location.search).get("demo") === "1"
+        ? { type: "tour" }
+        : null,
+    ),
     [data, setData] = useState({ projects: [] }),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
@@ -1055,6 +1205,8 @@ function App() {
     }
   }
   function close() {
+    if (location.search === "?demo=1")
+      history.replaceState({}, "", location.pathname);
     setPanel(null);
     setError("");
   }
@@ -1119,6 +1271,17 @@ function App() {
           ) : (
             <p>Opening the project directory…</p>
           )
+        ) : path === "/card" ? (
+          <React.Suspense fallback={<p>Opening your virtual card…</p>}>
+            <PersonalCard
+              api={api}
+              sandbox={data.sandbox}
+              revision={data.cardRevision}
+              Modal={Modal}
+              Scene={Scene}
+              Logo={Logo}
+            />
+          </React.Suspense>
         ) : path === "/activity" ? (
           <>
             <h2 className="heading">Activity</h2>
@@ -1147,8 +1310,14 @@ function App() {
         </footer>
       </main>
       {panel && (
-        <Modal close={close} busy={busy}>
-          {panel.type === "help" ? (
+        <Modal
+          close={close}
+          busy={busy}
+          label={panel.type === "tour" ? "Guided demo" : "Project actions"}
+        >
+          {panel.type === "tour" ? (
+            <GuidedDemo close={close} />
+          ) : panel.type === "help" ? (
             <>
               <h2>How KeepAlive works</h2>
               <p>
@@ -1169,8 +1338,9 @@ function App() {
                 {data.sandbox
                   ? "New projects use the Vibed sandbox."
                   : "This instance uses local simulation only."}{" "}
-                No live payments, real balances or private card details. Sponsor
-                counts use browser sessions, not verified individuals.
+                No live payments or real balances. Sandbox card details stay
+                private to the issuing browser. Sponsor counts use browser
+                sessions, not verified individuals.
               </p>
               <button className="btn primary full" onClick={close}>
                 Got it

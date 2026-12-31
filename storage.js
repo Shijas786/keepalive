@@ -8,6 +8,7 @@ import { requireThat as check } from "./providers.js";
 const schema = [
   `CREATE TABLE IF NOT EXISTS projects(id TEXT PRIMARY KEY, data TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY)`,
+  `CREATE TABLE IF NOT EXISTS personal_cards(owner TEXT PRIMARY KEY, card TEXT UNIQUE NOT NULL, state TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS saves("user" TEXT, project TEXT, PRIMARY KEY("user",project))`,
   `CREATE TABLE IF NOT EXISTS orders(id TEXT PRIMARY KEY, project TEXT,"user" TEXT, data TEXT NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY)`,
@@ -283,6 +284,7 @@ export function openStore({ file, databaseUrl, pool, clock }) {
   }
   return {
     init,
+    one,
     run,
     exists,
     save,
