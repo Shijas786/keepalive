@@ -484,7 +484,7 @@ export default function PersonalCard({
       } else await refresh();
     } catch (e) {
       setError(e.message);
-      if (e.status === 409) await refresh();
+      if (op === "topup" || e.status === 409) await refresh();
     } finally {
       working.current = false;
       setBusy(false);

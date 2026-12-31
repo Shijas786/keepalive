@@ -76,6 +76,18 @@ export function personalCards({ one, run, exclusive, provider, clock }) {
     if (!c.loaded && info.first_topup_min_usd != null)
       c.first = Math.max(1000, cents(info.first_topup_min_usd));
     if (status === "failed" && c.pending) complete(c, false);
+    // An interrupted first request may have left no pending marker. Only a funded
+    // standard card can switch on and expose its last four digits.
+    if (
+      !c.pending &&
+      !c.loaded &&
+      active &&
+      !info.activation_pending &&
+      info.last4 &&
+      balance > 0 &&
+      !info.balance_as_of
+    )
+      complete(c, true);
     // A balance increase alone could be a merchant refund. Only initial activation or a matching new load confirms a delayed webhook.
     if (c.pending) {
       const p = c.pending;
@@ -144,11 +156,47 @@ export function personalCards({ one, run, exclusive, provider, clock }) {
     );
     res.json(result);
   }
+  async function sendLoad(owner, { id, loadKey }, amount) {
+    let reply, failure;
+    try {
+      reply = await provider.topup(id, amount, "load-" + loadKey);
+      check(
+        (!reply.card_id || reply.card_id === id) &&
+          (reply.amount_usd == null || cents(reply.amount_usd) === amount),
+        "Check your card before retrying this top-up.",
+        502,
+      );
+      check(
+        reply.processing ||
+          ["completed", "failed", "processing"].includes(reply.status),
+        "Unexpected top-up response.",
+        502,
+      );
+    } catch (error) {
+      failure = error;
+    }
+    const result = await lock(owner, async () => {
+      const c = await find(owner);
+      if (c.loadKey !== loadKey) return { status: c.lastLoad };
+      if (failure) {
+        // An ambiguous network timeout may still be followed by a successful webhook.
+        if (!(failure instanceof Problem)) return { status: "processing" };
+        if (failure.status >= 500) throw failure;
+        complete(c, false);
+      } else if (reply.status === "completed" || reply.status === "failed") {
+        complete(c, reply.status === "completed");
+      }
+      await save(owner, c);
+      return { status: c.lastLoad, failure };
+    });
+    if (result.failure) throw result.failure;
+    return result;
+  }
   async function action(req, res) {
     check(provider, "Vibed sandbox is not configured.", 503);
     const owner = userId(req),
       { op } = req.params;
-    const result = await lock(owner, async () => {
+    const prepared = await lock(owner, async () => {
       const c = await find(owner);
       if (op === "issue") {
         if (c) return { status: c.status };
@@ -211,27 +259,12 @@ export function personalCards({ one, run, exclusive, provider, clock }) {
             amount >= cents(current.first_topup_min_usd),
             "Check your first top-up minimum and refresh your card.",
           );
-        const time = clock();
-        const reply = await provider.topup(c.id, amount, "load-" + c.loadKey);
-        check(
-          (!reply.card_id || reply.card_id === c.id) &&
-            (reply.amount_usd == null || cents(reply.amount_usd) === amount),
-          "Check your card before retrying this top-up.",
-          502,
-        );
-        if (reply.status === "completed") complete(c, true);
-        else if (reply.status === "failed") complete(c, false);
-        else {
-          check(
-            reply.processing || reply.status === "processing",
-            "Unexpected top-up response.",
-            502,
-          );
-          c.pending = { amount, time };
-          c.lastLoad = "processing";
-        }
+        // Vibed can wait for our callback before returning the POST response.
+        // Commit the reservation and release the owner's lock before dispatch.
+        c.pending = { amount, time: clock() };
+        c.lastLoad = "processing";
         await save(owner, c);
-        return { status: c.lastLoad };
+        return () => sendLoad(owner, c, amount);
       }
       if (op === "codes") {
         const data = await provider.codes(c.id);
@@ -282,6 +315,7 @@ export function personalCards({ one, run, exclusive, provider, clock }) {
       }
       throw new Problem("Unknown card action.", 404);
     });
+    const result = typeof prepared === "function" ? await prepared() : prepared;
     res.status(result.status === "processing" ? 202 : 200).json(result);
   }
 

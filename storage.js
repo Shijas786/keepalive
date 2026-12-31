@@ -241,7 +241,7 @@ export function openStore({ file, databaseUrl, pool, clock }) {
             Number(!!a.sample) - Number(!!b.sample) || b.created - a.created,
         )
         .map(async (p) => {
-          const { owner, card, proof, pending, ...safe } = p;
+          const { owner, card, proof, pending, charge, ...safe } = p;
           const prior = pending ? await order(pending) : null;
           const checkout =
             prior?.user === user

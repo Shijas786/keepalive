@@ -683,3 +683,126 @@ test("Vibed sandbox failures: sanitized API balance, switching, busy and non-tes
   status = 201;
   await issue(502);
 });
+
+test("issuer can await signed callbacks before returning payment, charge and top-up responses", async (t) => {
+  let paid = false,
+    history = [],
+    loads = 0,
+    purchases = 0;
+  const card = { id: "early", status: "active", activation_pending: true };
+  const provider = {
+    verify: vibed({
+      VIBED_API_KEY: "vbd_test_fixture",
+      VIBED_WEBHOOK_SECRET: "fixture",
+    }).verify,
+    issue: async () => ({ card }),
+    card: async () => card,
+    transactions: async () => ({ data: [] }),
+    topup: async () => {
+      loads++;
+      await notify("topup.completed", { card_id: card.id, amount_usd: 10 });
+      return { status: "processing" };
+    },
+    quote: async () => ({
+      id: "sandbox-payment",
+      pay_network: "solana",
+      pay_currency: "USDC",
+      pay_amount: 36.1,
+    }),
+    status: async () => ({
+      id: "sandbox-payment",
+      card_id: "online",
+      status: paid ? "completed" : "waiting",
+      amount_usd: 25,
+    }),
+    pay: async () => {
+      paid = true;
+      await notify("payment.completed", { payment: { id: "sandbox-payment" } });
+    },
+    history: async () => history,
+    buy: async () => {
+      purchases++;
+      history = [
+        {
+          id: "debit",
+          description: "Railway",
+          status: "success",
+          amount_usd: -10,
+        },
+      ];
+      await notify("card.transaction", { card_id: "online" });
+    },
+  };
+  const { base, owner, prefix, view } = await fixture(t, { provider });
+  async function notify(type, data) {
+    const body = JSON.stringify({
+      id: randomUUID(),
+      livemode: false,
+      type,
+      data,
+      created_at: new Date().toISOString(),
+    });
+    const res = await fetch(base + "/api/webhook", {
+      method: "POST",
+      body,
+      signal: AbortSignal.timeout(1500),
+      headers: {
+        "X-Vibed-Signature": createHmac("sha256", "fixture")
+          .update(body)
+          .digest("hex"),
+      },
+    });
+    assert.equal(res.status, 204);
+  }
+  await owner("card/issue", { phone: "+14155550123" });
+  const load = { amount: 1000, loadKey: (await owner("card")).card.loadKey };
+  const result = await owner("card/topup", load);
+  assert.equal(result.status, "completed");
+  await owner("card/topup", load, 409);
+  assert.equal(loads, 1);
+  assert.equal((await owner("card")).card.loaded, true);
+  const quote = await owner(prefix + "quote", {
+    amount: 2500,
+    purpose: "Hosting",
+  });
+  assert.equal((await owner(prefix + "pay", quote)).status, "completed");
+  const purchase = {
+    merchant: "Railway",
+    amount: 1000,
+    requestId: randomUUID(),
+  };
+  await owner(prefix + "purchase", purchase);
+  await owner(prefix + "purchase", purchase);
+  assert.equal(purchases, 1);
+  assert.equal((await view()).balance, 1500);
+  assert.equal((await view()).receipts.length, 2);
+});
+
+test("recover a funded card after an interrupted first load and preserve a timed-out pending load", async (t) => {
+  const card = { id: "recovered", status: "active", activation_pending: true };
+  const provider = {
+    issue: async () => ({ card }),
+    card: async () => card,
+    transactions: async () => ({ data: [] }),
+    topup: async () => {
+      throw new DOMException("timeout", "TimeoutError");
+    },
+  };
+  const { owner } = await fixture(t, { provider });
+  const view = async () => (await owner("card")).card;
+  await owner("card/issue", { phone: "+14155550123" });
+  const first = await view();
+  Object.assign(card, {
+    activation_pending: false,
+    last4: "1234",
+    balance_usd: 10,
+  });
+  const active = await view();
+  assert.equal(active.loaded, true);
+  assert.equal(active.minimum, 900);
+  await owner("card/topup", { amount: 1000, loadKey: first.loadKey }, 409);
+  const next = { amount: 900, loadKey: active.loadKey };
+  await owner("card/topup", next, 202);
+  assert.equal((await view()).pending, 900);
+  await owner("card/topup", next, 409);
+});

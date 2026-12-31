@@ -330,7 +330,7 @@ export function createApp({
   });
   app.post("/api/projects/:id/:op", async (req, res) => {
     const { id, op } = req.params;
-    const result = await exclusive(id, async () => {
+    const prepared = await exclusive(id, async () => {
       const p = await get(id),
         user = req.user,
         b = req.body;
@@ -413,8 +413,20 @@ export function createApp({
           );
         await finish(p, o);
         if (o.sandbox && o.status === "waiting") {
-          await provider.pay(o);
-          await finish(p, o);
+          return async () => {
+            let failure;
+            try {
+              await provider.pay(o);
+            } catch (error) {
+              failure = error;
+            }
+            return exclusive(id, async () => {
+              const current = await order(o.id);
+              await finish(await get(id), current);
+              if (failure && current.status === "waiting") throw failure;
+              return { status: current.status };
+            });
+          };
         }
         return { status: o.status };
       }
@@ -469,8 +481,37 @@ export function createApp({
           );
           if (p.sandbox) {
             check(provider, "Sandbox unavailable.", 503);
-            await provider.buy(p.card, merchant, amount, key);
-            await sync(p);
+            check(
+              !p.charge || p.charge.until <= clock(),
+              "A test purchase is processing. Refresh charges shortly.",
+              409,
+            );
+            p.charge = { key, until: clock() + 30000 };
+            await save(p);
+            return async () => {
+              let failure;
+              try {
+                await provider.buy(p.card, merchant, amount, key);
+              } catch (error) {
+                failure = error;
+              }
+              await exclusive(id, async () => {
+                const current = await get(id);
+                if (current.charge?.key === key) {
+                  delete current.charge;
+                  await save(current);
+                }
+                if (!failure) {
+                  await sync(current);
+                  await run(
+                    "INSERT INTO events VALUES(?) ON CONFLICT DO NOTHING",
+                    key,
+                  );
+                }
+              });
+              if (failure) throw failure;
+              return { ok: true };
+            };
           } else await entry(key, p, null, "expense", -amount, merchant);
           await run("INSERT INTO events VALUES(?) ON CONFLICT DO NOTHING", key);
           if (!p.sandbox) await notify(p);
@@ -478,7 +519,8 @@ export function createApp({
       } else throw new Problem("Unknown action.", 404);
       return { ok: true };
     });
-    res.json(result);
+    // The sandbox can synchronously deliver a signed callback that needs this project lock.
+    res.json(typeof prepared === "function" ? await prepared() : prepared);
   });
   app.use("/api", (req, res) =>
     res.status(404).json({ error: "Route not found." }),
